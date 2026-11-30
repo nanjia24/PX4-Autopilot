@@ -132,6 +132,8 @@ set(msg_files
 	MagnetometerBiasEstimate.msg
 	MagWorkerData.msg
 	ManualControlSwitches.msg
+	McFlipControl.msg
+	McFlipStatus.msg
 	MavlinkLog.msg
 	MavlinkTunnel.msg
 	MessageFormatRequest.msg

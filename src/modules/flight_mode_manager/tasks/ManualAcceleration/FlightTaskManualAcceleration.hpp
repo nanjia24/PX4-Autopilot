@@ -44,6 +44,7 @@ public:
 	virtual ~FlightTaskManualAcceleration() = default;
 	bool activate(const trajectory_setpoint_s &last_setpoint) override;
 	bool update() override;
+	void brakeIfSticksCentered();
 
 protected:
 	void _ekfResetHandlerPositionXY(const matrix::Vector2f &delta_xy) override;

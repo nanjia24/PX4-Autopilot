@@ -40,6 +40,7 @@ px4_add_module(
 		${MAX_CUSTOM_OPT_LEVEL}
 	SRCS
 		mc_att_control_main.cpp
+		MulticopterFlip.cpp
 		mc_att_control.hpp
 	DEPENDS
 		AttitudeControl

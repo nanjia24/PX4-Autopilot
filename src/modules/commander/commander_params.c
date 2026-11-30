@@ -84,6 +84,102 @@ PARAM_DEFINE_FLOAT(TRIM_PITCH, 0.0f);
 PARAM_DEFINE_FLOAT(TRIM_YAW, 0.0f);
 
 /**
+ * Multicopter Flip AUX input
+ *
+ * Use an AUX channel from the selected manual input (RC or MAVLink).
+ * Select 7 for QGC Flip button actions or the SITL console switch.
+ * Center roll and pitch,
+ * then move a direction stick while the switch remains high.
+ *
+ * @group Multicopter Flip
+ * @value 0 Disabled
+ * @value 1 AUX1
+ * @value 2 AUX2
+ * @value 3 AUX3
+ * @value 4 AUX4
+ * @value 5 AUX5
+ * @value 6 AUX6
+ * @value 7 QGC action or SITL console switch
+ */
+PARAM_DEFINE_INT32(MC_FLIP_AUX, 0);
+
+/**
+ * Minimum height for starting multicopter Flip
+ *
+ * Height uses the range estimator when valid and otherwise the local home altitude.
+ *
+ * @group Multicopter Flip
+ * @unit m
+ * @min 2.5
+ * @max 100
+ * @decimal 1
+ */
+PARAM_DEFINE_FLOAT(MC_FLIP_MIN_ALT, 15.f);
+
+/**
+ * Multicopter Flip body rate
+ *
+ * The maneuver timeout is twice the time for a revolution at this rate.
+ *
+ * @group Multicopter Flip
+ * @unit deg/s
+ * @min 60
+ * @max 1000
+ * @decimal 0
+ */
+PARAM_DEFINE_FLOAT(MC_FLIP_RATE, 400.f);
+
+/**
+ * Multicopter flip profile
+ *
+ * @value 0 Standard
+ * @value 1 Guided upward entry in Position or Altitude
+ * @group Multicopter Flip
+ */
+PARAM_DEFINE_INT32(MC_FLIP_PROFILE, 0);
+
+/**
+ * Position flip peak height budget relative to direction acceptance
+ *
+ * Height budget for Position terminal return at 900 deg/s.
+ * First-half ascent prediction replaces per-axis powered-rise calibration.
+ * Zero selects the 0.60 m profile limit.
+ *
+ * @unit m
+ * @min 0
+ * @max 0.60
+ * @decimal 2
+ * @group Multicopter Flip
+ */
+PARAM_DEFINE_FLOAT(MC_FLIP_H_CAP, 0.f);
+
+/**
+ * Endpoint flip roll launch speed
+ *
+ * Final upward speed for the guided entry. Zero means uncalibrated.
+ *
+ * @group Multicopter Flip
+ * @unit m/s
+ * @min 0
+ * @decimal 2
+ */
+PARAM_DEFINE_FLOAT(MC_FLIP_R_VZ, 0.f);
+
+
+/**
+ * Endpoint flip pitch launch speed
+ *
+ * Final upward speed for the guided entry. Zero means uncalibrated.
+ *
+ * @group Multicopter Flip
+ * @unit m/s
+ * @min 0
+ * @decimal 2
+ */
+PARAM_DEFINE_FLOAT(MC_FLIP_P_VZ, 0.f);
+
+
+/**
  * GCS connection loss time threshold
  *
  * After this amount of seconds without datalink, the GCS connection lost mode triggers

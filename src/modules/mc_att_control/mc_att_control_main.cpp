@@ -82,6 +82,8 @@ MulticopterAttitudeControl::init()
 		return false;
 	}
 
+	_flip_rates_setpoint_pub.advertise();
+	_flip_status_pub.advertise();
 	return true;
 }
 
@@ -202,6 +204,19 @@ MulticopterAttitudeControl::generate_attitude_setpoint(const Quatf &q, float dt)
 }
 
 void
+MulticopterAttitudeControl::publish_rates_setpoint(const Vector3f &rates, hrt_abstime now,
+		uORB::Publication<vehicle_rates_setpoint_s> &publication)
+{
+	vehicle_rates_setpoint_s setpoint{};
+	setpoint.timestamp = now;
+	setpoint.roll = rates(0);
+	setpoint.pitch = rates(1);
+	setpoint.yaw = rates(2);
+	_thrust_setpoint_body.copyTo(setpoint.thrust_body);
+	publication.publish(setpoint);
+}
+
+void
 MulticopterAttitudeControl::Run()
 {
 	if (should_exit()) {
@@ -290,7 +305,10 @@ MulticopterAttitudeControl::Run()
 		const bool run_att_ctrl = _vehicle_control_mode.flag_control_attitude_enabled
 					  && (is_hovering || is_tailsitter_transition);
 
-		if (run_att_ctrl) {
+		if (run_att_ctrl && _vehicle_control_mode.flag_control_mc_flip_enabled) {
+			run_mc_flip(v_att);
+
+		} else if (run_att_ctrl) {
 			// Generate the attitude setpoint from stick inputs if we are in Manual/Stabilized mode
 			if (_vehicle_control_mode.flag_control_manual_enabled &&
 			    !_vehicle_control_mode.flag_control_altitude_enabled &&
@@ -354,15 +372,7 @@ MulticopterAttitudeControl::Run()
 				}
 			}
 
-			// publish rate setpoint
-			vehicle_rates_setpoint_s rates_setpoint{};
-			rates_setpoint.roll = rates_sp(0);
-			rates_setpoint.pitch = rates_sp(1);
-			rates_setpoint.yaw = rates_sp(2);
-			_thrust_setpoint_body.copyTo(rates_setpoint.thrust_body);
-			rates_setpoint.timestamp = hrt_absolute_time();
-
-			_vehicle_rates_setpoint_pub.publish(rates_setpoint);
+			publish_rates_setpoint(rates_sp, now, _vehicle_rates_setpoint_pub);
 
 		} else {
 			_man_roll_input_filter.reset(0.f);

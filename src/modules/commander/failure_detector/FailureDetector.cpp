@@ -47,14 +47,15 @@ FailureDetector::FailureDetector(ModuleParams *parent) :
 {
 }
 
-bool FailureDetector::update(const vehicle_status_s &vehicle_status, const vehicle_control_mode_s &vehicle_control_mode)
+bool FailureDetector::update(const vehicle_status_s &vehicle_status, const vehicle_control_mode_s &vehicle_control_mode,
+			     bool mc_flip_tilt_expected)
 {
 	_failure_injector.update();
 
 	failure_detector_status_u status_prev = _status;
 
 	if (vehicle_control_mode.flag_control_attitude_enabled) {
-		updateAttitudeStatus(vehicle_status);
+		updateAttitudeStatus(vehicle_status, mc_flip_tilt_expected);
 
 		if (_param_fd_ext_ats_en.get()) {
 			updateExternalAtsStatus();
@@ -89,7 +90,7 @@ bool FailureDetector::update(const vehicle_status_s &vehicle_status, const vehic
 	return _status.value != status_prev.value;
 }
 
-void FailureDetector::updateAttitudeStatus(const vehicle_status_s &vehicle_status)
+void FailureDetector::updateAttitudeStatus(const vehicle_status_s &vehicle_status, bool mc_flip_tilt_expected)
 {
 	vehicle_attitude_s attitude;
 
@@ -120,8 +121,11 @@ void FailureDetector::updateAttitudeStatus(const vehicle_status_s &vehicle_statu
 		const float max_roll(fabsf(math::radians(max_roll_deg)));
 		const float max_pitch(fabsf(math::radians(max_pitch_deg)));
 
-		const bool roll_status = (max_roll > FLT_EPSILON) && (fabsf(roll) > max_roll);
-		const bool pitch_status = (max_pitch > FLT_EPSILON) && (fabsf(pitch) > max_pitch);
+		// A current Flip setpoint can account for the expected attitude excursion.
+		// Never clear an already detected fault based on a maneuver request.
+		const bool expected = mc_flip_tilt_expected && !_status.flags.roll && !_status.flags.pitch;
+		const bool roll_status = !expected && (max_roll > FLT_EPSILON) && (fabsf(roll) > max_roll);
+		const bool pitch_status = !expected && (max_pitch > FLT_EPSILON) && (fabsf(pitch) > max_pitch);
 
 		hrt_abstime time_now = hrt_absolute_time();
 

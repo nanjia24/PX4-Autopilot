@@ -41,6 +41,7 @@
 
 #include <lib/stick_yaw/StickYaw.hpp>
 #include <lib/sticks/Sticks.hpp>
+#include <uORB/topics/mc_flip_control.h>
 #include "FlightTask.hpp"
 #include "StickTiltXY.hpp"
 #include <uORB/Subscription.hpp>
@@ -73,6 +74,7 @@ protected:
 	 */
 	void _updateAltitudeLock();
 
+	uORB::Subscription _flip_control_sub{ORB_ID(mc_flip_control)};
 	Sticks _sticks{this};
 	StickTiltXY _stick_tilt_xy{this};
 	StickYaw _stick_yaw{this};

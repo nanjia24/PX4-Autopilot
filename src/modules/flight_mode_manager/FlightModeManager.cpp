@@ -135,6 +135,16 @@ void FlightModeManager::updateParams()
 
 void FlightModeManager::start_flight_task()
 {
+	const bool after_position_flip = _position_flip_active;
+	_position_flip_active = _vehicle_control_mode_sub.get().flag_control_mc_flip_enabled
+				&& _vehicle_status_sub.get().nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL;
+
+	if (_position_flip_active) {
+		// Reactivate Position from the state and stick input at handoff.
+		switchTask(FlightTaskIndex::None);
+		return;
+	}
+
 	// Do not run any flight task for VTOLs in fixed-wing mode
 	if ((_vehicle_status_sub.get().vehicle_type == vehicle_status_s::VEHICLE_TYPE_FIXED_WING)
 	    || ((_vehicle_status_sub.get().nav_state >= vehicle_status_s::NAVIGATION_STATE_EXTERNAL1)
@@ -222,6 +232,17 @@ void FlightModeManager::start_flight_task()
 			}
 
 			error = switchTask(FlightTaskIndex::ManualAcceleration);
+
+			if (after_position_flip && error == FlightTaskError::NoError
+			    && _vehicle_status_sub.get().nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL) {
+				mc_flip_status_s flip{};
+
+				if (_flip_status_sub.copy(&flip) && flip.terminal_return && flip.state == mc_flip_status_s::STATE_FINISHED
+				    && flip.reason == mc_flip_status_s::REASON_NONE && hrt_elapsed_time(&flip.timestamp) < 100_ms) {
+					_task_union.ManualAcceleration.brakeIfSticksCentered();
+				}
+			}
+
 			break;
 		}
 

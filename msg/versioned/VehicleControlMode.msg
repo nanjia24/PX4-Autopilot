@@ -1,4 +1,4 @@
-uint32 MESSAGE_VERSION = 0
+uint32 MESSAGE_VERSION = 1
 
 uint64 timestamp		# time since system start (microseconds)
 bool flag_armed			# synonym for actuator_armed.armed
@@ -17,6 +17,7 @@ bool flag_control_attitude_enabled		# true if attitude stabilization is mixed in
 bool flag_control_rates_enabled			# true if rates are stabilized
 bool flag_control_allocation_enabled		# true if control allocation is enabled
 bool flag_control_termination_enabled		# true if flighttermination is enabled
+bool flag_control_mc_flip_enabled		# true if the internal multicopter Flip controller owns the setpoints
 
 # TODO: use dedicated topic for external requests
 uint8 source_id                  # Mode ID (nav_state)

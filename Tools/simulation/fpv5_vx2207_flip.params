@@ -1,0 +1,6 @@
+# PX4 FPV5 VX2207, 1.50 kg, Gazebo, 900 deg/s. Simulation calibration only.
+# Equivalent upward speed due to powered rotation, in m/s.
+# MAV_SYS_ID	COMP_ID	PARAM_NAME	VALUE	MAV_PARAM_TYPE
+1	1	MC_FLIP_R_VZ	0.85	9
+1	1	MC_FLIP_P_VZ	1.14	9
+1	1	MC_FLIP_MIN_ALT	2.5	9

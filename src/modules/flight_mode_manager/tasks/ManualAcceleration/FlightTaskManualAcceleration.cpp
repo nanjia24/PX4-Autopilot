@@ -57,6 +57,15 @@ bool FlightTaskManualAcceleration::activate(const trajectory_setpoint_s &last_se
 	return ret;
 }
 
+void FlightTaskManualAcceleration::brakeIfSticksCentered()
+{
+	if (_sticks.isAvailable() && _sticks.getPitchRollExpo().norm_squared() < FLT_EPSILON && Vector2f(_position).isAllFinite()) {
+		// The native position loop brakes to the position measured at handoff.
+		_stick_acceleration_xy.resetVelocity(Vector2f{});
+		_stick_acceleration_xy.resetPosition(_position.xy());
+	}
+}
+
 bool FlightTaskManualAcceleration::update()
 {
 	const vehicle_local_position_s vehicle_local_pos = _sub_vehicle_local_position.get();
