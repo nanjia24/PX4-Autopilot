@@ -78,6 +78,11 @@
 #include <uORB/topics/system_power.h>
 #include <uORB/topics/telemetry_status.h>
 #include <uORB/topics/vehicle_command.h>
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+#include <lib/morph/MorphArmState.hpp>
+#include <uORB/topics/morph_operation.h>
+#include <uORB/topics/morph_arm_setpoint.h>
+#endif
 #include <uORB/topics/vehicle_global_position.h>
 #include <uORB/topics/vehicle_land_detected.h>
 #include <uORB/topics/vtol_vehicle_status.h>
@@ -128,6 +133,7 @@ public:
 
 private:
 	bool isArmed() const { return (_vehicle_status.arming_state == vehicle_status_s::ARMING_STATE_ARMED); }
+	bool changePilotMode(uint8_t nav_state, ModeChangeSource source, bool force = false);
 	static ModeChangeSource getSourceFromCommand(const vehicle_command_s &cmd);
 
 	void answer_command(const vehicle_command_s &cmd, uint8_t result);
@@ -163,6 +169,27 @@ private:
 	 *
 	 * @param cmd 		Vehicle command to handle
 	 */
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+	struct MorphParams : public ModuleParams {
+		using ModuleParams::ModuleParams;
+		DEFINE_PARAMETERS(
+			(ParamInt<px4::params::MORPH_MODE>) mode,
+			(ParamFloat<px4::params::MORPH_LIFT>) lift
+		)
+	} _morph_params{this};
+	bool morphEnabled() const { return _morph_params.mode.get() == 2; }
+	bool morphTakeoffReady(const morph_arm_feedback_s &feedback) const;
+	void selectMorph(uint8_t action, float angle = NAN);
+	void updateMorphOperation();
+	morph_operation_s _morph_operation{};
+	bool _morph_entered{false};
+	bool _morph_was_armed{false};
+	bool _morph_ground_warning{false};
+	uORB::Subscription _arm_feedback_sub{ORB_ID(morph_arm_feedback)};
+	uORB::Subscription _arm_setpoint_sub{ORB_ID(morph_arm_setpoint)};
+	uORB::Publication<morph_operation_s> _operation_pub{ORB_ID(morph_operation)};
+	uORB::Publication<vehicle_command_s> _accepted_takeoff_pub{ORB_ID(morph_takeoff_accepted)};
+#endif
 	bool handle_command(const vehicle_command_s &cmd);
 
 	unsigned handleCommandActuatorTest(const vehicle_command_s &cmd);

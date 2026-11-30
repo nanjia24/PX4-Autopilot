@@ -70,6 +70,17 @@
 
 using namespace time_literals;
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+#include "MorphSequence.hpp"
+#include <uORB/SubscriptionMultiArray.hpp>
+#include <lib/morph/MorphArmState.hpp>
+#include <uORB/topics/morph_operation.h>
+#include <uORB/topics/manual_control_setpoint.h>
+#include <uORB/topics/distance_sensor.h>
+#include <uORB/topics/vehicle_status.h>
+#include <uORB/topics/vehicle_attitude.h>
+#endif
+
 class MulticopterPositionControl : public ModuleBase, public ModuleParams,
 	public px4::ScheduledWorkItem
 {
@@ -117,6 +128,40 @@ private:
 	trajectory_setpoint_s _setpoint{PositionControl::empty_trajectory_setpoint};
 	trajectory_setpoint_s _last_valid_setpoint{PositionControl::empty_trajectory_setpoint};
 	vehicle_control_mode_s _vehicle_control_mode{};
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+	void updateMorph(const vehicle_local_position_s &pos, float dt);
+	struct MorphParams : public ModuleParams {
+		using ModuleParams::ModuleParams;
+		DEFINE_PARAMETERS(
+			(ParamFloat<px4::params::MORPH_THR>) _morph_thr,
+			(ParamFloat<px4::params::MORPH_FRATE>) _morph_frate,
+			(ParamFloat<px4::params::MORPH_RATE>) _morph_rate,
+			(ParamFloat<px4::params::MORPH_END_RNG>) _morph_end_rng,
+			(ParamFloat<px4::params::MORPH_HF>) _morph_hf,
+			(ParamFloat<px4::params::MORPH_PRE>) _morph_pre,
+			(ParamFloat<px4::params::MORPH_LIFT>) _morph_lift,
+			(ParamFloat<px4::params::MORPH_BENCH>) _morph_bench,
+			(ParamInt<px4::params::MORPH_AUX>) _morph_aux,
+			(ParamInt<px4::params::MORPH_MODE>) _morph_mode
+		)
+	} _arm_params{this};
+	MorphSequence _morph_sequence{};
+	uORB::Subscription _operation_sub{ORB_ID(morph_operation)};
+	uORB::Subscription _arm_manual_sub{ORB_ID(manual_control_setpoint)};
+	morph_operation_s _operation{};
+	float _manual_angle{NAN};
+	bool _aux_active{false};
+	int _last_aux{0};
+	uORB::Subscription _arm_feedback_sub{ORB_ID(morph_arm_feedback)};
+	uORB::SubscriptionMultiArray<distance_sensor_s> _range_sub{ORB_ID::distance_sensor};
+	uint32_t _range_device_id{0};
+	int _range_instance{-1};
+	uORB::Subscription _morph_status_sub{ORB_ID(vehicle_status)};
+	uORB::Subscription _morph_att_sub{ORB_ID(vehicle_attitude)};
+	uORB::Publication<morph_arm_setpoint_s> _arm_target_pub{ORB_ID(morph_arm_setpoint)};
+	bool _gate_morph_takeoff{false};
+	bool _morph_final{false};
+#endif
 
 	vehicle_constraints_s _vehicle_constraints {
 		.timestamp = 0,

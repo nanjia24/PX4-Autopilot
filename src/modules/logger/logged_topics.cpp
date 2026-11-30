@@ -166,6 +166,12 @@ void LoggedTopics::add_default_topics()
 	add_optional_topic_multi("actuator_outputs", 100, 3);
 	add_optional_topic_multi("airspeed_wind", 1000, 4);
 	add_optional_topic_multi("control_allocator_status", 200, 2);
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+	// The actuator backend may begin reporting after the logger initializes.
+	add_topic("morph_arm_feedback", 20);
+	add_topic("morph_arm_setpoint", 20);
+	add_topic("morph_operation");
+#endif
 	add_optional_topic_multi("rate_ctrl_status", 200, 2);
 	add_optional_topic_multi("sensor_hygrometer", 500, 4);
 	add_optional_topic_multi("sensor_temp", 100, 4);

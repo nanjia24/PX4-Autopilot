@@ -83,6 +83,7 @@ void MulticopterPositionControl::parameters_update(bool force)
 		// update parameters from storage
 		ModuleParams::updateParams();
 
+
 		float sample_freq_hz = 1.f / _sample_interval_s.mean();
 
 		// velocity notch filter
@@ -371,6 +372,129 @@ PositionControlStates MulticopterPositionControl::set_vehicle_states(const vehic
 	return states;
 }
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+void MulticopterPositionControl::updateMorph(const vehicle_local_position_s &pos, float dt)
+{
+	const hrt_abstime now = hrt_absolute_time();
+	const int mode = _arm_params._morph_mode.get();
+	_gate_morph_takeoff = false;
+	_morph_final = false;
+	MorphSequence::Config cfg{mode, _arm_params._morph_bench.get(), _arm_params._morph_lift.get(), _arm_params._morph_pre.get(), _arm_params._morph_hf.get(),
+				  _arm_params._morph_rate.get(), _arm_params._morph_frate.get(), _arm_params._morph_end_rng.get()};
+	MorphSequence::Input in{};
+	morph_arm_setpoint_s target{};
+
+	if (mode == 0) {
+		_morph_sequence.step(in, cfg, target);
+		return;
+	}
+
+	vehicle_status_s status{};
+	_morph_status_sub.copy(&status);
+	morph_arm_feedback_s feedback{};
+	_arm_feedback_sub.copy(&feedback);
+	distance_sensor_s range{};
+
+	// Prefer the current valid downward sensor; otherwise use the freshest valid instance.
+	int selected_instance = -1;
+
+	for (int instance = 0; instance < _range_sub.size(); ++instance) {
+		distance_sensor_s candidate{};
+
+		if (_range_sub[instance].copy(&candidate) && morph::downwardRange(candidate, now)) {
+			if (instance == _range_instance && candidate.device_id == _range_device_id) {
+				range = candidate;
+				selected_instance = instance;
+				break;
+			}
+
+			if (candidate.timestamp > range.timestamp) {
+				range = candidate;
+				selected_instance = instance;
+			}
+		}
+	}
+
+	if (range.timestamp && (selected_instance != _range_instance || range.device_id != _range_device_id)) {
+		_morph_sequence.resetRange();
+		_range_device_id = range.device_id;
+		_range_instance = selected_instance;
+	}
+
+	vehicle_attitude_s attitude{};
+	_morph_att_sub.copy(&attitude);
+	const bool down = morph::downwardRange(range, now);
+	const float tilt_cos = 1.f - 2.f * (attitude.q[1] * attitude.q[1] + attitude.q[2] * attitude.q[2]);
+	const float height = cfg.end_range > 0.f ? range.current_distance * tilt_cos : range.current_distance;
+	in = {now, feedback.timestamp_sample, range.timestamp, feedback.angle[0], feedback.angle[1],
+	      down ? height : NAN, pos.vz, dt, feedback.valid_mask == 3,
+	      _vehicle_control_mode.flag_armed, _vehicle_land_detected.landed,
+	      status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_TAKEOFF,
+	      status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LAND,
+	      pos.xy_valid &&pos.z_valid &&pos.v_z_valid,
+	      attitude.timestamp &&hrt_elapsed_time(&attitude.timestamp) < 150_ms &&
+	      morph::attitudeOk(tilt_cos),
+	      pos.z, pos.z_reset_counter
+	     };
+
+	if (_operation_sub.update(&_operation)) {
+		_manual_angle = _operation.angle;
+		_aux_active = false;
+		_morph_sequence.capture();
+	}
+
+	const bool auto_takeoff = morph::takeoffActive(_operation, status.nav_state, status.failsafe);
+	in.taking_off = auto_takeoff;
+	const bool auto_land = in.landing && _operation.action == morph_operation_s::LAND && !status.failsafe;
+
+	if (mode == 2 && !auto_takeoff && !auto_land) {
+		cfg.mode = MorphSequence::Manual;
+		const int aux = _arm_params._morph_aux.get();
+		manual_control_setpoint_s rc{};
+		_arm_manual_sub.copy(&rc);
+		const float inputs[] = {rc.aux1, rc.aux2, rc.aux3, rc.aux4, rc.aux5, rc.aux6};
+		const float knob = aux >= 1 && aux <= 6 ? inputs[aux - 1] : NAN;
+		const bool usable = rc.valid && rc.timestamp_sample && rc.timestamp_sample <= now && now - rc.timestamp_sample < 300_ms
+				    && PX4_ISFINITE(knob) && morph::healthy(feedback, now);
+
+		if ((!usable || aux != _last_aux) && _aux_active) {
+			_aux_active = false;
+			_manual_angle = NAN;
+			_morph_sequence.capture();
+		}
+
+		_last_aux = aux;
+
+		if (usable && _operation.action == morph_operation_s::MANUAL) {
+			const float angle = math::constrain((knob + 1.f) * 0.525f, 0.f, 1.05f);
+
+			if (_aux_active || (morph::at(feedback, now, angle)
+					    && (!PX4_ISFINITE(_manual_angle) || fabsf(_manual_angle - angle) <= 0.035f))) {
+				_aux_active = true;
+				_manual_angle = angle;
+			}
+		}
+
+		cfg.manual_angle = _manual_angle;
+
+		// Direct-throttle modes have no position-controller takeoff gate.
+		// Once armed on the ground, prevent manual folding out of the verified open pose.
+		if (in.armed && in.landed && (morph::groundModeNeedsOpenArms(status.nav_state)
+					      || !_vehicle_control_mode.flag_control_climb_rate_enabled)) {
+			cfg.manual_angle = 0.f;
+		}
+	}
+
+	if (_morph_sequence.step(in, cfg, target)) {
+		_arm_target_pub.publish(target);
+	}
+
+	_morph_final = mode == 2 && auto_land && in.armed && !in.landed && _morph_sequence.finalFold();
+	_gate_morph_takeoff = mode == 2 && in.landed && !in.landing
+			      && (auto_takeoff ? !_morph_sequence.permit_takeoff : !morph::at(feedback, now, 0.f));
+}
+#endif
+
 void MulticopterPositionControl::Run()
 {
 	if (should_exit()) {
@@ -410,6 +534,9 @@ void MulticopterPositionControl::Run()
 		}
 
 		_vehicle_land_detected_sub.update(&_vehicle_land_detected);
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+		updateMorph(vehicle_local_position, dt);
+#endif
 
 		if (_hover_thrust_estimate_sub.updated()) {
 			hover_thrust_estimate_s hte;
@@ -488,9 +615,18 @@ void MulticopterPositionControl::Run()
 			}
 
 			bool skip_takeoff = _param_com_throw_en.get();
+			bool want_takeoff = _vehicle_constraints.want_takeoff;
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+			if (_gate_morph_takeoff) {
+				want_takeoff = false;
+				skip_takeoff = false;
+			}
+
+#endif
 			// handle smooth takeoff
 			_takeoff.updateTakeoffState(_vehicle_control_mode.flag_armed, _vehicle_land_detected.landed,
-						    _vehicle_constraints.want_takeoff,
+						    want_takeoff,
 						    _vehicle_constraints.speed_up, skip_takeoff, vehicle_local_position.timestamp_sample);
 
 			const bool not_taken_off             = (_takeoff.getTakeoffState() < TakeoffState::rampup);
@@ -528,7 +664,15 @@ void MulticopterPositionControl::Run()
 
 			// Allow ramping from zero thrust on takeoff
 			const float minimum_thrust = flying ? _param_mpc_thr_min.get() : 0.f;
-			_control.setThrustLimits(minimum_thrust, _param_mpc_thr_max.get());
+			float maximum_thrust = _param_mpc_thr_max.get();
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+			if (_morph_final) {
+				maximum_thrust = math::constrain(_arm_params._morph_thr.get(), minimum_thrust, maximum_thrust);
+			}
+
+#endif
+			_control.setThrustLimits(minimum_thrust, maximum_thrust);
 
 			float max_speed_xy = _param_mpc_xy_vel_max.get();
 

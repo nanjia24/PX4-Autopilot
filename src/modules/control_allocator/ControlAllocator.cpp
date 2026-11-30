@@ -219,6 +219,10 @@ ControlAllocator::update_effectiveness_source()
 			tmp = new ActuatorEffectivenessMultirotor(this);
 			break;
 
+		case EffectivenessSource::AMPHIBIOUS:
+			tmp = new ActuatorEffectivenessMorph(this);
+			break;
+
 		case EffectivenessSource::STANDARD_VTOL:
 			tmp = new ActuatorEffectivenessStandardVTOL(this);
 			break;
@@ -482,7 +486,7 @@ ControlAllocator::update_effectiveness_matrix_if_needed(EffectivenessUpdateReaso
 	ActuatorEffectiveness::Configuration config{};
 
 	if (reason == EffectivenessUpdateReason::NO_EXTERNAL_UPDATE
-	    && hrt_elapsed_time(&_last_effectiveness_update) < 100_ms) { // rate-limit updates
+	    && hrt_elapsed_time(&_last_effectiveness_update) < (_effectiveness_source_id == EffectivenessSource::AMPHIBIOUS ? 20_ms : 100_ms)) {
 		return;
 	}
 

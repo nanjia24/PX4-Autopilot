@@ -55,6 +55,8 @@
 #include <uORB/PublicationMulti.hpp>
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionInterval.hpp>
+#include <uORB/topics/morph_arm_feedback.h>
+#include <uORB/topics/morph_arm_setpoint.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/differential_pressure.h>
 #include <uORB/topics/sensor_gps.h>
@@ -67,6 +69,7 @@
 #include <uORB/topics/vehicle_local_position.h>
 #include <uORB/topics/vehicle_odometry.h>
 
+#include <deque>
 #include <gz/math.hh>
 #include <gz/msgs.hh>
 #include <gz/transport.hh>
@@ -109,6 +112,14 @@ public:
 private:
 
 	void Run() override;
+	void armFeedbackCallback(const gz::msgs::Model &msg);
+	uORB::Publication<morph_arm_feedback_s> _arm_feedback_pub{ORB_ID(morph_arm_feedback)};
+	uORB::Subscription _arm_target_sub{ORB_ID(morph_arm_setpoint)};
+	gz::transport::Node::Publisher _arm_pub[2];
+	std::deque<morph_arm_feedback_s> _delayed_arm_feedback;
+	bool _morph_model{false};
+	uint64_t _arm_lag_us{};
+	uint32_t _range_count{}, _range_drop_period{}, _range_outlier_period{};
 
 	bool subscribeClock(bool required);
 	bool subscribePoseInfo(bool required);
@@ -198,6 +209,10 @@ private:
 	const float _vel_markov_time = 0.85f;       // Velocity Markov process coefficient
 
 	DEFINE_PARAMETERS(
+		(ParamInt<px4::params::SIM_MORPH_FB_MS>) _sim_morph_fb_ms,
+		(ParamInt<px4::params::SIM_MORPH_RG_N>) _sim_morph_rg_n,
+		(ParamInt<px4::params::SIM_MORPH_DROP_N>) _sim_morph_drop_n,
+		(ParamInt<px4::params::SIM_GZ_MORPH>) _sim_gz_morph,
 		(ParamInt<px4::params::SIM_GPS_USED>) _sim_gps_used,
 		(ParamInt<px4::params::SIM_GZ_EN_LIDAR>) _sim_gz_en_lidar,
 		(ParamInt<px4::params::SIM_GZ_EN_FLOW>) _sim_gz_en_flow,

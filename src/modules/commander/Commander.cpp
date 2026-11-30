@@ -430,6 +430,42 @@ int Commander::custom_command(int argc, char *argv[])
 		return 0;
 	}
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+	if (!strcmp(argv[0], "morph_takeoff") || !strcmp(argv[0], "morph_land") || !strcmp(argv[0], "morph_angle")) {
+		uint16_t command = morph_operation_s::CMD_TAKEOFF;
+		float angle = NAN;
+
+		if (!strcmp(argv[0], "morph_angle")) {
+			char *end = nullptr;
+
+			if (argc != 2) { return 1; }
+
+			angle = strtof(argv[1], &end);
+
+			if (end == argv[1] || *end != '\0') { return 1; }
+
+			command = morph_operation_s::CMD_ANGLE;
+
+		} else if (!strcmp(argv[0], "morph_land")) {
+			command = morph_operation_s::CMD_LAND;
+		}
+
+		uORB::SubscriptionData<vehicle_command_ack_s> ack{ORB_ID(vehicle_command_ack)};
+		send_vehicle_command(command, angle);
+
+		if (!wait_for_vehicle_command_reply(command, ack)) { return 1; }
+
+		if (command == morph_operation_s::CMD_TAKEOFF) {
+			send_vehicle_command(vehicle_command_s::VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.f);
+			return wait_for_vehicle_command_reply(vehicle_command_s::VEHICLE_CMD_COMPONENT_ARM_DISARM, ack) ? 0 : 1;
+		}
+
+		return 0;
+	}
+
+#endif
+
 	if (!strcmp(argv[0], "takeoff")) {
 		// switch to takeoff mode and arm
 		uORB::SubscriptionData<vehicle_command_ack_s> vehicle_command_ack_sub{ORB_ID(vehicle_command_ack)};
@@ -678,6 +714,22 @@ transition_result_t Commander::arm(arm_disarm_reason_t calling_reason, bool run_
 		return TRANSITION_DENIED;
 	}
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+	if (morphEnabled() && _vehicle_land_detected.landed
+	    && (morph::groundModeNeedsOpenArms(_vehicle_status.nav_state)
+		|| !_vehicle_control_mode.flag_control_climb_rate_enabled)) {
+		morph_arm_feedback_s feedback{};
+		_arm_feedback_sub.copy(&feedback);
+
+		if (!morph::at(feedback, hrt_absolute_time(), 0.f)) {
+			mavlink_log_critical(&_mavlink_log_pub, "Arming denied: unfold arms or select Position for Takeoff");
+			return TRANSITION_DENIED;
+		}
+	}
+
+#endif
+
 	// allow a grace period for re-arming: preflight checks don't need to pass during that time, for example for accidental in-air disarming
 	if (calling_reason == arm_disarm_reason_t::rc_switch
 	    && ((_last_disarmed_timestamp != 0) && (hrt_elapsed_time(&_last_disarmed_timestamp) < 5_s))) {
@@ -853,6 +905,128 @@ Commander::~Commander()
 {
 	perf_free(_loop_perf);
 	perf_free(_preflight_check_perf);
+}
+
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+bool Commander::morphTakeoffReady(const morph_arm_feedback_s &feedback) const
+{
+	const float lift = _morph_params.lift.get();
+	return _vehicle_land_detected.landed && morph::healthy(feedback, hrt_absolute_time()) && lift > 0.f && lift <= 1.05f;
+}
+
+void Commander::selectMorph(uint8_t action, float angle)
+{
+	_morph_operation.timestamp = hrt_absolute_time();
+	_morph_operation.action = action;
+	_morph_operation.angle = angle;
+	_morph_operation.takeoff_hold = false;
+	_morph_entered = false;
+	_morph_was_armed = isArmed();
+	_operation_pub.publish(_morph_operation);
+}
+
+void Commander::updateMorphOperation()
+{
+	// Internal failsafe transitions must remain available, but a bypassed ground
+	// gate must be visible even when no pilot mode request passed through here.
+	bool unsafe_ground_mode = false;
+
+	if (morphEnabled() && isArmed() && _vehicle_land_detected.landed
+	    && morph::groundModeNeedsOpenArms(_vehicle_status.nav_state)) {
+		morph_arm_feedback_s feedback{};
+		_arm_feedback_sub.copy(&feedback);
+		unsafe_ground_mode = !morph::at(feedback, hrt_absolute_time(), 0.f);
+	}
+
+	if (unsafe_ground_mode && !_morph_ground_warning) {
+		mavlink_log_critical(&_mavlink_log_pub, "Morph: ground mode has no takeoff gate, check arms");
+	}
+
+	_morph_ground_warning = unsafe_ground_mode;
+
+	if (_morph_operation.action == morph_operation_s::MANUAL) {
+		return;
+	}
+
+	const bool takeoff = _morph_operation.action == morph_operation_s::TAKEOFF;
+	const uint8_t expected = takeoff ? vehicle_status_s::NAVIGATION_STATE_AUTO_TAKEOFF : vehicle_status_s::NAVIGATION_STATE_AUTO_LAND;
+	const bool matching = takeoff ? morph::takeoffActive(_morph_operation, _vehicle_status.nav_state, _vehicle_status.failsafe)
+			      : _vehicle_status.nav_state == expected;
+	const auto now = hrt_absolute_time();
+	morph_arm_feedback_s feedback{};
+	morph_arm_setpoint_s setpoint{};
+	_arm_feedback_sub.copy(&feedback);
+	_arm_setpoint_sub.copy(&setpoint);
+	const bool complete = matching && setpoint.timestamp >= _morph_operation.timestamp
+			      && (takeoff ? (morph::takeoffComplete(feedback, setpoint, _morph_operation, now, _vehicle_land_detected.landed))
+				  : (_vehicle_land_detected.landed && setpoint.phase == morph_arm_setpoint_s::PHASE_GROUND
+				     && morph::at(feedback, now, 1.05f)));
+
+	if (complete || !morphEnabled() || _vehicle_status.failsafe || (!matching && (_morph_entered || now - _morph_operation.timestamp > 1_s))
+	    || (takeoff && !isArmed() && (_morph_was_armed || now - _morph_operation.timestamp > 3_s))) {
+		selectMorph(morph_operation_s::MANUAL);
+
+	} else {
+		_morph_entered |= matching;
+		_morph_was_armed |= isArmed();
+	}
+}
+#endif
+
+// Pilot mode selection from the RC flight-mode switch or a ground station.
+bool Commander::changePilotMode(uint8_t nav_state, ModeChangeSource source, bool force)
+{
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+	const bool morph = morphEnabled();
+	const bool takeoff = nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_TAKEOFF;
+	const bool land = nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LAND;
+
+	morph_arm_feedback_s feedback{};
+
+	if (morph) {
+		_arm_feedback_sub.copy(&feedback);
+
+		if (_vehicle_land_detected.landed && morph::groundModeNeedsOpenArms(nav_state)
+		    && !morph::at(feedback, hrt_absolute_time(), 0.f)) {
+			mavlink_log_critical(&_mavlink_log_pub, "Mode denied: unfold arms or use Takeoff");
+			return false;
+		}
+
+		if (takeoff && (!isArmed() || _vehicle_status.failsafe || !morphTakeoffReady(feedback))) {
+			mavlink_log_critical(&_mavlink_log_pub, "Takeoff denied: arm, check morph feedback and calibration");
+			return false;
+		}
+	}
+
+#endif
+
+	if (!_user_mode_intention.change(nav_state, source, false, force)) {
+		return false;
+	}
+
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+	if (morph) {
+		uint8_t action = morph_operation_s::MANUAL;
+
+		if (takeoff) {
+			action = morph_operation_s::TAKEOFF;
+
+		} else if (land && isArmed() && !_vehicle_land_detected.landed && !_vehicle_status.failsafe
+			   && morph::healthy(feedback, hrt_absolute_time())) {
+			action = morph_operation_s::LAND;
+
+		} else if (land && isArmed() && !_vehicle_land_detected.landed) {
+			mavlink_log_warning(&_mavlink_log_pub, "Land: morph unavailable, landing without folding");
+		}
+
+		if (action != _morph_operation.action) {
+			selectMorph(action);
+		}
+	}
+
+#endif
+	return true;
 }
 
 bool
@@ -1058,7 +1232,7 @@ Commander::handle_command(const vehicle_command_s &cmd)
 
 				const bool force = desired_nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LAND;
 
-				if (_user_mode_intention.change(desired_nav_state, getSourceFromCommand(cmd), false, force)) {
+				if (changePilotMode(desired_nav_state, getSourceFromCommand(cmd), force)) {
 					main_ret = TRANSITION_CHANGED;
 
 				} else {
@@ -1207,9 +1381,66 @@ Commander::handle_command(const vehicle_command_s &cmd)
 		}
 		break;
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+	case morph_operation_s::CMD_ANGLE: {
+			if (!morphEnabled()) {
+				answer_command(cmd, vehicle_command_ack_s::VEHICLE_CMD_RESULT_UNSUPPORTED);
+				break;
+			}
+
+			if (!PX4_ISFINITE(cmd.param1) || cmd.param1 < 0.f || cmd.param1 > 60.f) {
+				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_DENIED;
+
+			} else if (_morph_operation.action != morph_operation_s::MANUAL) {
+				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED;
+
+			} else {
+				selectMorph(morph_operation_s::MANUAL, math::radians(cmd.param1));
+				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_ACCEPTED;
+			}
+
+			break;
+		}
+
+	case morph_operation_s::CMD_TAKEOFF:
+#endif
 	case vehicle_command_s::VEHICLE_CMD_NAV_TAKEOFF: {
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+			const bool special = cmd.command == morph_operation_s::CMD_TAKEOFF;
+			const bool enabled = morphEnabled();
+
+			if (special && !enabled) {
+				answer_command(cmd, vehicle_command_ack_s::VEHICLE_CMD_RESULT_UNSUPPORTED);
+				break;
+			}
+
+			if (enabled) {
+				morph_arm_feedback_s feedback{};
+				_arm_feedback_sub.copy(&feedback);
+
+				if (_vehicle_status.failsafe || !morphTakeoffReady(feedback)) {
+					mavlink_log_critical(&_mavlink_log_pub, "Takeoff denied: check morph feedback and calibration");
+					cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED;
+					break;
+				}
+			}
+
+#endif
+
 			/* ok, home set, use it to take off */
 			if (_user_mode_intention.change(vehicle_status_s::NAVIGATION_STATE_AUTO_TAKEOFF, getSourceFromCommand(cmd))) {
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+				if (enabled) {
+					selectMorph(morph_operation_s::TAKEOFF);
+
+					vehicle_command_s accepted = cmd;
+					accepted.command = vehicle_command_s::VEHICLE_CMD_NAV_TAKEOFF;
+					_accepted_takeoff_pub.publish(accepted);
+				}
+
+#endif
 				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_ACCEPTED;
 
 			} else {
@@ -1236,7 +1467,33 @@ Commander::handle_command(const vehicle_command_s &cmd)
 #endif // CONFIG_MODE_NAVIGATOR_VTOL_TAKEOFF
 		break;
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+	case morph_operation_s::CMD_LAND:
+#endif
 	case vehicle_command_s::VEHICLE_CMD_NAV_LAND: {
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+			const bool special = cmd.command == morph_operation_s::CMD_LAND;
+			const bool enabled = morphEnabled();
+
+			if (special && !enabled) {
+				answer_command(cmd, vehicle_command_ack_s::VEHICLE_CMD_RESULT_UNSUPPORTED);
+				break;
+			}
+
+			morph_arm_feedback_s feedback{};
+
+			if (enabled) {
+				_arm_feedback_sub.copy(&feedback);
+
+				if (special && (!isArmed() || _vehicle_land_detected.landed || _vehicle_status.failsafe
+						|| !morph::healthy(feedback, hrt_absolute_time()))) {
+					cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED;
+					break;
+				}
+			}
+
+#endif
 			// Special handling for LAND mode: always allow to switch into it such that if used
 			// as emergency mode it is always available. When triggering it the user generally wants
 			// the vehicle to descend immediately, and if that means to switch to DESCEND it is fine.
@@ -1244,6 +1501,25 @@ Commander::handle_command(const vehicle_command_s &cmd)
 
 			if (_user_mode_intention.change(vehicle_status_s::NAVIGATION_STATE_AUTO_LAND, getSourceFromCommand(cmd), false,
 							force)) {
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+				if (enabled) {
+					uint8_t action = morph_operation_s::MANUAL;
+
+					if (isArmed() && !_vehicle_land_detected.landed && !_vehicle_status.failsafe
+					    && morph::healthy(feedback, hrt_absolute_time())) {
+						action = morph_operation_s::LAND;
+
+					} else if (isArmed() && !_vehicle_land_detected.landed) {
+						mavlink_log_warning(&_mavlink_log_pub, "Land: morph unavailable, landing without folding");
+					}
+
+					if (action != _morph_operation.action) {
+						selectMorph(action);
+					}
+				}
+
+#endif
 				mavlink_log_info(&_mavlink_log_pub, "Landing at current position\t");
 				events::send(events::ID("commander_landing_current_pos"), events::Log::Info,
 					     "Landing at current position");
@@ -1637,7 +1913,7 @@ Commander::handle_command(const vehicle_command_s &cmd)
 				answer_command(cmd, vehicle_command_ack_s::VEHICLE_CMD_RESULT_FAILED);
 
 			} else {
-				if (_user_mode_intention.change(nav_state, getSourceFromCommand(cmd))) {
+				if (changePilotMode(nav_state, getSourceFromCommand(cmd))) {
 					answer_command(cmd, vehicle_command_ack_s::VEHICLE_CMD_RESULT_ACCEPTED);
 
 				} else {
@@ -1906,7 +2182,7 @@ void Commander::executeActionRequest(const action_request_s &action_request)
 
 	case action_request_s::ACTION_SWITCH_MODE:
 
-		if (!_user_mode_intention.change(action_request.mode, ModeChangeSource::User, false)) {
+		if (!changePilotMode(action_request.mode, ModeChangeSource::User)) {
 			printRejectMode(action_request.mode);
 		}
 
@@ -2084,6 +2360,10 @@ void Commander::run()
 		// handle commands last, as the system needs to be updated to handle them
 		handleCommandsFromModeExecutors();
 
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+		updateMorphOperation();
+#endif
+
 		if (_vehicle_command_sub.updated()) {
 			// got command
 			const unsigned last_generation = _vehicle_command_sub.get_last_generation();
@@ -2217,6 +2497,18 @@ void Commander::checkForMissionUpdate()
 			if (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_TAKEOFF
 			    || _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_VTOL_TAKEOFF) {
 				// Transition to loiter when the takeoff is completed (force into the Loiter, if mode is not executable then failsafe).
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+				morph_arm_setpoint_s setpoint {};
+				_arm_setpoint_sub.copy(&setpoint);
+
+				if (morph::takeoffActive(_morph_operation, _vehicle_status.nav_state, _vehicle_status.failsafe)
+				    && morph::openingConfirmed(setpoint, _morph_operation.timestamp, hrt_absolute_time())) {
+					_morph_operation.takeoff_hold = true;
+					_morph_operation.timestamp = hrt_absolute_time();
+					_operation_pub.publish(_morph_operation);
+				}
+
+#endif
 				_user_mode_intention.change(vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER, ModeChangeSource::ModeExecutor, false, true);
 
 			} else if (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_MISSION) {
@@ -3250,6 +3542,11 @@ The commander module contains the state machine for mode switching and failsafe 
 	PRINT_MODULE_USAGE_PARAM_FLAG('f', "Force arming (do not run preflight checks)", true);
 	PRINT_MODULE_USAGE_COMMAND("disarm");
 	PRINT_MODULE_USAGE_PARAM_FLAG('f', "Force disarming (disarm in air)", true);
+	#ifdef CONFIG_MC_POS_CONTROL_MORPH
+	PRINT_MODULE_USAGE_COMMAND("morph_takeoff");
+	PRINT_MODULE_USAGE_COMMAND("morph_land");
+	PRINT_MODULE_USAGE_COMMAND_DESCR("morph_angle", "Set manual arm angle (degrees, 0 open to 60 folded)");
+#endif
 	PRINT_MODULE_USAGE_COMMAND("takeoff");
 	PRINT_MODULE_USAGE_COMMAND("land");
 	PRINT_MODULE_USAGE_COMMAND_DESCR("transition", "VTOL transition");

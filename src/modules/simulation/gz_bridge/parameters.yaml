@@ -82,3 +82,35 @@ parameters:
       type: boolean
       default: 0
       reboot_required: true
+- group: Simulator
+  definitions:
+    SIM_GZ_MORPH:
+      description:
+        short: Enable articulated arm joint transport for the amphibious Gazebo model.
+      type: boolean
+      default: 0
+      reboot_required: true
+    SIM_MORPH_FB_MS:
+      description:
+        short: Joint feedback delay in simulation milliseconds.
+      type: int32
+      min: 0
+      max: 400
+      default: 0
+      reboot_required: true
+    SIM_MORPH_RG_N:
+      description:
+        short: Inject a near-range outlier every N range samples (0 disables).
+      type: int32
+      min: 0
+      max: 10000
+      default: 0
+      reboot_required: true
+    SIM_MORPH_DROP_N:
+      description:
+        short: Drop every Nth range sample (0 disables).
+      type: int32
+      min: 0
+      max: 10000
+      default: 0
+      reboot_required: true

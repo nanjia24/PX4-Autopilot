@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# @name Gazebo amphibious folding quadrotor
+# @type Quadrotor
+#
+PX4_GZ_MODEL_POSE=${PX4_GZ_MODEL_POSE:=0,0,0.10,0,0,0}
+PX4_SIM_MODEL=${PX4_SIM_MODEL:=gz_amphibious}
+. ${R}etc/init.d-posix/airframes/4001_gz_x500
+param set-default SIM_GZ_MORPH 1
+param set-default SIM_GZ_EN_LIDAR 1
+param set-default EKF2_RNG_CTRL 0
+param set-default CA_ROTOR0_PX 0.1131835
+param set-default CA_ROTOR1_PX -0.1068165
+param set-default CA_ROTOR2_PX 0.1131835
+param set-default CA_ROTOR3_PX -0.1068165
+param set-default CA_ROTOR0_PY 0.09534
+param set-default CA_ROTOR1_PY -0.097564
+param set-default CA_ROTOR2_PY -0.097564
+param set-default CA_ROTOR3_PY 0.09534
+param set-default CA_ROTOR0_PZ 0.003153
+param set-default CA_ROTOR1_PZ 0.003153
+param set-default CA_ROTOR2_PZ 0.003153
+param set-default CA_ROTOR3_PZ 0.003153
+param set-default CA_ROTOR0_KM 0.015
+param set-default CA_ROTOR1_KM 0.015
+param set-default CA_ROTOR2_KM -0.015
+param set-default CA_ROTOR3_KM -0.015
+param set-default SIM_GZ_EC_MIN1 100
+param set-default SIM_GZ_EC_MIN2 100
+param set-default SIM_GZ_EC_MIN3 100
+param set-default SIM_GZ_EC_MIN4 100
+param set-default CA_AIRFRAME 16
+
+# Nominal hover and rate gains for the corrected CAD inertias and SP-15D simulation.
+param set-default MPC_THR_HOVER 0.294
+param set-default MC_ROLLRATE_K 0.18
+param set-default MC_PITCHRATE_K 0.16
+param set-default MC_YAWRATE_K 0.09
+param set-default MC_ROLLRATE_D 0.0015
+param set-default MC_PITCHRATE_D 0.0015
+param set-default MORPH_MODE 2
+param set-default MORPH_LIFT 1.05
+param set-default MORPH_PRE 0
+param set-default MORPH_RATE 0.50
+param set-default MORPH_HF -1
+param set-default MORPH_FRATE 0.74
+param set-default MORPH_THR 1.0
+param set-default MPC_TKO_RAMP_T 0.35
+param set-default MPC_TILTMAX_AIR 35
+param set-default MPC_TILTMAX_LND 9
+param set-default MPC_LAND_SPEED 0.22
+param set-default LNDMC_Z_VEL_MAX 0.12
+param set-default MPC_Z_VEL_P_ACC 7
+param set-default MC_ROLL_P 6
+param set-default MC_PITCH_P 6
+param set-default MPC_XY_VEL_P_ACC 3.2
+param set-default MORPH_END_RNG 0.145

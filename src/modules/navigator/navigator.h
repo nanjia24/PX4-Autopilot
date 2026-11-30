@@ -333,7 +333,14 @@ private:
 	uORB::Subscription _land_detected_sub{ORB_ID(vehicle_land_detected)};	/**< vehicle land detected subscription */
 	uORB::Subscription _pos_ctrl_landing_status_sub{ORB_ID(position_controller_landing_status)};	/**< position controller landing status subscription */
 	uORB::Subscription _traffic_sub{ORB_ID(transponder_report)};		/**< traffic subscription */
-	uORB::Subscription _vehicle_command_sub{ORB_ID(vehicle_command)};	/**< vehicle commands (onboard and offboard) */
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+	struct MorphParams : public ModuleParams {
+		using ModuleParams::ModuleParams;
+		DEFINE_PARAMETERS((ParamInt<px4::params::MORPH_MODE>) mode)
+	} _morph_params{this};
+	uORB::Subscription _accepted_takeoff_sub {ORB_ID(morph_takeoff_accepted)};
+#endif
+	uORB::Subscription _vehicle_command_sub {ORB_ID(vehicle_command)};	/**< vehicle commands (onboard and offboard) */
 
 	uORB::Publication<geofence_result_s>		_geofence_result_pub{ORB_ID(geofence_result)};
 	uORB::Publication<mission_result_s>		_mission_result_pub{ORB_ID(mission_result)};

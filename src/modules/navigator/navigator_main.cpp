@@ -263,17 +263,31 @@ void Navigator::run()
 		// Handle Vehicle commands
 		int vehicle_command_updates = 0;
 
-		while (_wait_for_vehicle_status_timestamp == 0 && _vehicle_command_sub.updated()
+		while (_wait_for_vehicle_status_timestamp == 0
 		       && (vehicle_command_updates < vehicle_command_s::ORB_QUEUE_LENGTH)) {
 			vehicle_command_updates++;
-			const unsigned last_generation = _vehicle_command_sub.get_last_generation();
-
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+			const bool accepted = _accepted_takeoff_sub.updated();
+			auto &commands = accepted ? _accepted_takeoff_sub : _vehicle_command_sub;
+#else
+			auto &commands = _vehicle_command_sub;
+#endif
+			const unsigned last_generation = commands.get_last_generation();
 			vehicle_command_s cmd{};
-			_vehicle_command_sub.copy(&cmd);
 
-			if (_vehicle_command_sub.get_last_generation() != last_generation + 1) {
-				PX4_ERR("vehicle_command lost, generation %d -> %d", last_generation, _vehicle_command_sub.get_last_generation());
+			if (!commands.update(&cmd)) { break; }
+
+			if (commands.get_last_generation() != last_generation + 1) {
+				PX4_ERR("vehicle_command lost, generation %d -> %d", last_generation, commands.get_last_generation());
 			}
+
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+			if (!accepted && cmd.command == vehicle_command_s::VEHICLE_CMD_NAV_TAKEOFF) {
+				if (_morph_params.mode.get() == 2) { continue; }
+			}
+
+#endif
 
 			if (cmd.command == vehicle_command_s::VEHICLE_CMD_DO_GO_AROUND) {
 

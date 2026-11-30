@@ -37,6 +37,9 @@ cmake_policy(SET CMP0057 NEW)
 include(px4_list_make_absolute)
 
 set(msg_files
+	MorphArmFeedback.msg
+	MorphArmSetpoint.msg
+	MorphOperation.msg
 	ActionRequest.msg
 	ActuatorArmed.msg
 	ActuatorControlsStatus.msg

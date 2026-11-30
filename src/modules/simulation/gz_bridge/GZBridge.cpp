@@ -83,6 +83,12 @@ int GZBridge::init()
 		return PX4_ERROR;
 	}
 
+	if (_sim_gz_morph.get()) {
+		_morph_model = true;
+		_arm_lag_us = math::constrain(_sim_morph_fb_ms.get(), 0, 400) * 1000ULL;
+		_range_outlier_period = math::max(0, _sim_morph_rg_n.get());
+		_range_drop_period = math::max(0, _sim_morph_drop_n.get());
+	}
 	// OPTIONAL:
 	if (_sim_gz_en_imu.get()) {
 		if (!subscribeImu(false)) {
@@ -139,6 +145,18 @@ int GZBridge::init()
 	}
 
 	// ESC mixing interface
+	if (_sim_gz_morph.get()) {
+		const std::string prefix = "/model/" + _model_name;
+		_arm_pub[0] = _node.Advertise<gz::msgs::Double>(prefix + "/arm/left");
+		_arm_pub[1] = _node.Advertise<gz::msgs::Double>(prefix + "/arm/right");
+
+		if (!_arm_pub[0].Valid() || !_arm_pub[1].Valid() ||
+		    !_node.Subscribe("/world/" + _world_name + prefix + "/joint_state", &GZBridge::armFeedbackCallback, this)) {
+			PX4_ERR("arm transport initialization failed");
+			return PX4_ERROR;
+		}
+	}
+
 	if (!_mixing_interface_esc.init(_model_name)) {
 		PX4_ERR("failed to init ESC output");
 		return PX4_ERROR;
@@ -196,7 +214,65 @@ void GZBridge::Run()
 		_gimbal.updateParams();
 	}
 
+	morph_arm_setpoint_s target{};
+
+	if (_arm_pub[0].Valid() && _arm_target_sub.update(&target) && hrt_elapsed_time(&target.timestamp) < 150_ms) {
+		for (int i = 0; i < 2; ++i) {
+			if (PX4_ISFINITE(target.angle[i]) && target.angle[i] >= 0.f && target.angle[i] <= 1.05f) {
+				gz::msgs::Double command;
+				command.set_data(target.angle[i]);
+				_arm_pub[i].Publish(command);
+			}
+		}
+	}
+
 	ScheduleDelayed(10_ms);
+}
+
+void GZBridge::armFeedbackCallback(const gz::msgs::Model &msg)
+{
+	morph_arm_feedback_s feedback{};
+	const auto &stamp = msg.header().stamp();
+	feedback.timestamp_sample = uint64_t(stamp.sec()) * 1000000ULL + stamp.nsec() / 1000;
+	feedback.angle[0] = feedback.angle[1] = NAN;
+
+	for (const auto &joint : msg.joint()) {
+		int side = -1;
+
+		if (joint.name() == "left_arm_joint") {
+			side = 0;
+
+		} else if (joint.name() == "right_arm_joint") {
+			side = 1;
+		}
+
+		if (side >= 0 && joint.has_axis1() && std::isfinite(joint.axis1().position())) {
+			feedback.angle[side] = joint.axis1().position();
+			feedback.valid_mask |= 1 << side;
+		}
+	}
+
+	if (_arm_lag_us) {
+		if (!_delayed_arm_feedback.empty() && feedback.timestamp_sample <= _delayed_arm_feedback.back().timestamp_sample) {
+			_delayed_arm_feedback.clear();
+		}
+
+		_delayed_arm_feedback.push_back(feedback);
+
+		if (_delayed_arm_feedback.front().timestamp_sample + _arm_lag_us > feedback.timestamp_sample) {
+			return;
+		}
+
+		const uint64_t cutoff = feedback.timestamp_sample - _arm_lag_us;
+
+		do {
+			feedback = _delayed_arm_feedback.front();
+			_delayed_arm_feedback.pop_front();
+		} while (!_delayed_arm_feedback.empty() && _delayed_arm_feedback.front().timestamp_sample <= cutoff);
+	}
+
+	feedback.timestamp = hrt_absolute_time();
+	_arm_feedback_pub.publish(feedback);
 }
 
 bool GZBridge::subscribeClock(bool required)
@@ -756,6 +832,12 @@ void GZBridge::navSatCallback(const gz::msgs::NavSat &msg)
 
 void GZBridge::laserScantoLidarSensorCallback(const gz::msgs::LaserScan &msg)
 {
+	++_range_count;
+
+	if (msg.ranges_size() == 0 || (_range_drop_period && _range_count % _range_drop_period == 0)) {
+		return;
+	}
+
 	_px4_rangefinder.set_min_distance(static_cast<float>(msg.range_min()));
 	_px4_rangefinder.set_max_distance(static_cast<float>(msg.range_max()));
 	_px4_rangefinder.set_rangefinder_type(distance_sensor_s::MAV_DISTANCE_SENSOR_LASER);
@@ -773,9 +855,17 @@ void GZBridge::laserScantoLidarSensorCallback(const gz::msgs::LaserScan &msg)
 
 	const gz::math::Quaterniond q_down(0, 1, 0, 0);
 
-	const float distance = static_cast<float>(msg.ranges()[0]);
+	float distance = static_cast<float>(msg.ranges()[0]);
 
-	if (q_sensor.Equal(q_front, 0.03)) {
+	if (_range_outlier_period && _range_count % _range_outlier_period == 0) {
+		distance = math::max(static_cast<float>(msg.range_min()), 0.01f);
+	}
+
+	if (_morph_model) {
+		_px4_rangefinder.set_orientation(distance_sensor_s::ROTATION_DOWNWARD_FACING);
+		_px4_rangefinder.update(hrt_absolute_time(), distance);
+
+	} else if (q_sensor.Equal(q_front, 0.03)) {
 		_px4_rangefinder.set_orientation(distance_sensor_s::ROTATION_FORWARD_FACING);
 		_px4_rangefinder.update(hrt_absolute_time(), distance);
 
