@@ -45,9 +45,13 @@
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/topics/manual_control_setpoint.h>
+#include <uORB/topics/mc_flip_control.h>
+#include "FlipHeightPrediction.hpp"
+#include <uORB/topics/mc_flip_status.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/autotune_attitude_control_status.h>
 #include <uORB/topics/hover_thrust_estimate.h>
+#include <uORB/topics/vehicle_angular_velocity.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_attitude_setpoint.h>
 #include <uORB/topics/vehicle_control_mode.h>
@@ -97,6 +101,9 @@ private:
 	 * Generate & publish an attitude setpoint from stick inputs
 	 */
 	void generate_attitude_setpoint(const matrix::Quatf &q, float dt);
+	void run_mc_flip(const vehicle_attitude_s &attitude);
+	void publish_rates_setpoint(const matrix::Vector3f &rates, hrt_abstime now,
+				    uORB::Publication<vehicle_rates_setpoint_s> &publication);
 
 	AttitudeControl _attitude_control; /**< class for attitude control calculations */
 	StickYaw _stick_yaw{this};
@@ -107,6 +114,8 @@ private:
 	uORB::Subscription _vehicle_attitude_setpoint_sub{ORB_ID(vehicle_attitude_setpoint)};
 	uORB::Subscription _autotune_attitude_control_status_sub{ORB_ID(autotune_attitude_control_status)};
 	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
+	uORB::Subscription _flip_control_sub{ORB_ID(mc_flip_control)};
+	uORB::Subscription _flip_angular_velocity_sub{ORB_ID(vehicle_angular_velocity)};
 	uORB::Subscription _vehicle_control_mode_sub{ORB_ID(vehicle_control_mode)};
 	uORB::Subscription _vehicle_land_detected_sub{ORB_ID(vehicle_land_detected)};
 	uORB::Subscription _vehicle_local_position_sub{ORB_ID(vehicle_local_position)};
@@ -115,7 +124,33 @@ private:
 	uORB::SubscriptionCallbackWorkItem _vehicle_attitude_sub{this, ORB_ID(vehicle_attitude)};
 
 	uORB::Publication<vehicle_rates_setpoint_s>     _vehicle_rates_setpoint_pub{ORB_ID(vehicle_rates_setpoint)};    /**< rate setpoint publication */
+	uORB::Publication<vehicle_rates_setpoint_s> _flip_rates_setpoint_pub{ORB_ID(mc_flip_rates_setpoint)};
 	uORB::Publication<vehicle_attitude_setpoint_s>  _vehicle_attitude_setpoint_pub;
+	uORB::Publication<mc_flip_status_s> _flip_status_pub{ORB_ID(mc_flip_status)};
+
+	mc_flip_status_s _flip_status{};
+	matrix::Quatf _flip_recovery_attitude{};
+	matrix::Quatf _flip_previous_attitude{};
+	matrix::Vector3f _flip_axis_world{};
+
+
+
+
+
+	float _flip_height_budget{0.f};
+	flip_height::PeakCache _flip_peak_cache{};
+	float _flip_launch_speed{0.f};
+	float _flip_hover_thrust{0.f};
+	bool _flip_hover_valid{false};
+
+	hrt_abstime _flip_rotation_deadline{0};
+	hrt_abstime _flip_recovery_started{0};
+	hrt_abstime _flip_settled_since{0};
+	float _flip_throttle_stick{0.f};
+	bool _flip_throttle_enabled{true};
+	uint8_t _flip_attitude_reset_counter{0};
+	bool _flip_aborted_preparation{false};
+	bool _flip_recovery_continue_rotation{false};
 
 	manual_control_setpoint_s       _manual_control_setpoint {};    /**< manual control setpoint */
 	vehicle_control_mode_s          _vehicle_control_mode {};       /**< vehicle control mode */
@@ -169,9 +204,15 @@ private:
 		(ParamFloat<px4::params::MAN_DEADZONE>) _param_man_deadzone,
 		(ParamFloat<px4::params::MPC_MAN_TILT_MAX>) _param_mpc_man_tilt_max,
 		(ParamFloat<px4::params::MPC_MANTHR_MIN>) _param_mpc_manthr_min,
+		(ParamFloat<px4::params::MPC_Z_VEL_P_ACC>) _param_mpc_z_vel_p_acc,
+		(ParamFloat<px4::params::MPC_ACC_UP_MAX>)  _param_mpc_acc_up_max,
 		(ParamFloat<px4::params::MPC_THR_MAX>) _param_mpc_thr_max,
 		(ParamFloat<px4::params::MPC_THR_HOVER>) _param_mpc_thr_hover,
+		(ParamInt<px4::params::MPC_USE_HTE>) _param_mpc_use_hte,
 		(ParamInt<px4::params::MPC_THR_CURVE>) _param_mpc_thr_curve,
+		(ParamFloat<px4::params::MC_FLIP_H_CAP>) _param_flip_height_budget,
+		(ParamFloat<px4::params::MC_FLIP_R_VZ>) _param_flip_roll_vz,
+		(ParamFloat<px4::params::MC_FLIP_P_VZ>) _param_flip_pitch_vz,
 
 		(ParamFloat<px4::params::COM_SPOOLUP_TIME>) _param_com_spoolup_time
 	)

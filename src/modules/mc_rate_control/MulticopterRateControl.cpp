@@ -137,7 +137,16 @@ MulticopterRateControl::Run()
 		const Vector3f angular_accel{angular_velocity.xyz_derivative};
 
 		/* check for updates in other topics */
+		const bool previous_flip_control = _vehicle_control_mode.flag_control_mc_flip_enabled;
 		_vehicle_control_mode_sub.update(&_vehicle_control_mode);
+		const bool flip_control = _vehicle_control_mode.flag_control_mc_flip_enabled;
+
+		if (flip_control != previous_flip_control) {
+			_rates_setpoint_not_before = _vehicle_control_mode.timestamp;
+			// A watchdog handoff can occur at full flip rate. Hold thrust continuous
+			// and brake rotation until the selected producer sends its first sample.
+			_rates_setpoint.setZero();
+		}
 
 		if (_vehicle_land_detected_sub.updated()) {
 			vehicle_land_detected_s vehicle_land_detected;
@@ -157,7 +166,8 @@ MulticopterRateControl::Run()
 			// generate the rate setpoint from sticks
 			manual_control_setpoint_s manual_control_setpoint;
 
-			if (_manual_control_setpoint_sub.update(&manual_control_setpoint)) {
+			if (_manual_control_setpoint_sub.update(&manual_control_setpoint)
+			    || (previous_flip_control && _manual_control_setpoint_sub.copy(&manual_control_setpoint))) {
 				// manual rates control - ACRO mode
 				const Vector3f man_rate_sp{
 					math::superexpo(manual_control_setpoint.roll, _param_mc_acro_expo.get(), _param_mc_acro_supexpo.get()),
@@ -178,11 +188,16 @@ MulticopterRateControl::Run()
 				_vehicle_rates_setpoint_pub.publish(vehicle_rates_setpoint);
 			}
 
-		} else if (_vehicle_rates_setpoint_sub.update(&vehicle_rates_setpoint)) {
-			_rates_setpoint(0) = PX4_ISFINITE(vehicle_rates_setpoint.roll)  ? vehicle_rates_setpoint.roll  : rates(0);
-			_rates_setpoint(1) = PX4_ISFINITE(vehicle_rates_setpoint.pitch) ? vehicle_rates_setpoint.pitch : rates(1);
-			_rates_setpoint(2) = PX4_ISFINITE(vehicle_rates_setpoint.yaw)   ? vehicle_rates_setpoint.yaw   : rates(2);
-			_thrust_setpoint = Vector3f(vehicle_rates_setpoint.thrust_body);
+		} else {
+			uORB::Subscription &rates_sub = flip_control ? _flip_rates_setpoint_sub : _vehicle_rates_setpoint_sub;
+
+			if (rates_sub.update(&vehicle_rates_setpoint)
+			    && vehicle_rates_setpoint.timestamp >= _rates_setpoint_not_before) {
+				_rates_setpoint(0) = PX4_ISFINITE(vehicle_rates_setpoint.roll)  ? vehicle_rates_setpoint.roll  : rates(0);
+				_rates_setpoint(1) = PX4_ISFINITE(vehicle_rates_setpoint.pitch) ? vehicle_rates_setpoint.pitch : rates(1);
+				_rates_setpoint(2) = PX4_ISFINITE(vehicle_rates_setpoint.yaw)   ? vehicle_rates_setpoint.yaw   : rates(2);
+				_thrust_setpoint = Vector3f(vehicle_rates_setpoint.thrust_body);
+			}
 		}
 
 		// run the rate controller

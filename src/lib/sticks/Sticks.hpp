@@ -62,7 +62,8 @@ public:
 	float getRoll() const { return _positions(0); }
 	float getPitch() const { return _positions(1); }
 	float getYaw() const { return _positions(2); }
-	float getThrottleZeroCentered() const { return _positions(3); }
+	void setThrottleCentered(bool centered) { _throttle_centered = centered; }
+	float getThrottleZeroCentered() const { return _throttle_centered ? 0.f : _positions(3); }
 
 	float getRollExpo(float expo = .6f) const { return expoDeadzone(getRoll(), expo, _param_man_deadzone.get()); }
 	float getPitchExpo(float expo = .6f) const { return expoDeadzone(getPitch(), expo, _param_man_deadzone.get()); }
@@ -92,6 +93,7 @@ public:
 
 private:
 	bool _input_available{false};
+	bool _throttle_centered{false};
 	matrix::Vector4f _positions; ///< unmodified manual stick inputs roll, pitch, yaw ,throttle
 
 	matrix::Vector<float, 6> _aux_positions;

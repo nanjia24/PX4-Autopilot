@@ -69,6 +69,9 @@
 #include <uORB/topics/distance_sensor.h>
 #include <uORB/topics/iridiumsbd_status.h>
 #include <uORB/topics/manual_control_setpoint.h>
+#include <uORB/topics/home_position.h>
+#include <uORB/topics/mc_flip_control.h>
+#include <uORB/topics/mc_flip_status.h>
 #include <uORB/topics/mission_result.h>
 #include <uORB/topics/offboard_control_mode.h>
 #include <uORB/topics/parameter_update.h>
@@ -83,8 +86,11 @@
 #include <uORB/topics/morph_operation.h>
 #include <uORB/topics/morph_arm_setpoint.h>
 #endif
+#include <uORB/topics/vehicle_angular_velocity.h>
+#include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_global_position.h>
 #include <uORB/topics/vehicle_land_detected.h>
+#include <uORB/topics/vehicle_local_position.h>
 #include <uORB/topics/vtol_vehicle_status.h>
 
 using math::constrain;
@@ -152,6 +158,9 @@ private:
 	void dataLinkCheck();
 
 	void manualControlCheck();
+	void updateMcFlip(hrt_abstime now);
+	bool isMcFlipTiltExpected(hrt_abstime now);
+	void finishMcFlip(uint8_t reason, bool recovered);
 
 	/**
 	 * When NAV_RCL_ACT is set to "Hold mode (no failsafe)", switch from an active manual flight mode to Hold
@@ -322,6 +331,15 @@ private:
 	// commander publications
 	actuator_armed_s        _actuator_armed{};
 	vehicle_control_mode_s  _vehicle_control_mode{};
+	mc_flip_control_s _mc_flip{};
+	int _flip_aux_input{0};
+	uint8_t _flip_input_source{manual_control_setpoint_s::SOURCE_UNKNOWN};
+	px4::atomic_bool _flip_command_high{false};
+	hrt_abstime _flip_aux_high_since{0};
+	bool _flip_aux_low{false};
+	uint8_t _flip_wait_mode{vehicle_status_s::NAVIGATION_STATE_MAX};
+	bool _flip_sticks_centered{false};
+	manual_control_setpoint_s _manual_control_setpoint{};
 	vtol_vehicle_status_s	_vtol_vehicle_status{};
 
 	// Subscriptions
@@ -329,6 +347,11 @@ private:
 	uORB::Subscription					_cpuload_sub{ORB_ID(cpuload)};
 	uORB::Subscription					_iridiumsbd_status_sub{ORB_ID(iridiumsbd_status)};
 	uORB::Subscription					_manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
+	uORB::Subscription _flip_home_sub{ORB_ID(home_position)};
+	uORB::Subscription _flip_local_position_sub{ORB_ID(vehicle_local_position)};
+	uORB::Subscription _flip_attitude_sub{ORB_ID(vehicle_attitude)};
+	uORB::Subscription _flip_angular_velocity_sub{ORB_ID(vehicle_angular_velocity)};
+	uORB::Subscription _flip_status_sub{ORB_ID(mc_flip_status)};
 	uORB::Subscription					_system_power_sub{ORB_ID(system_power)};
 	uORB::Subscription					_vehicle_command_sub{ORB_ID(vehicle_command)};
 	uORB::Subscription					_vehicle_command_mode_executor_sub{ORB_ID(vehicle_command_mode_executor)};
@@ -348,6 +371,7 @@ private:
 
 	// Publications
 	uORB::Publication<actuator_armed_s>			_actuator_armed_pub{ORB_ID(actuator_armed)};
+	uORB::Publication<mc_flip_control_s> _flip_control_pub{ORB_ID(mc_flip_control)};
 	uORB::Publication<actuator_test_s>			_actuator_test_pub{ORB_ID(actuator_test)};
 	uORB::Publication<vehicle_command_ack_s>		_vehicle_command_ack_pub{ORB_ID(vehicle_command_ack)};
 	uORB::Publication<vehicle_command_s>			_vehicle_command_pub{ORB_ID(vehicle_command)};
@@ -373,6 +397,10 @@ private:
 		(ParamBool<px4::params::COM_FORCE_SAFETY>)  _param_com_force_safety,
 		(ParamInt<px4::params::COM_PREARM_MODE>)    _param_com_prearm_mode,
 		(ParamFloat<px4::params::COM_SPOOLUP_TIME>) _param_com_spoolup_time,
+		(ParamInt<px4::params::MC_FLIP_AUX>) _param_mc_flip_aux,
+		(ParamFloat<px4::params::MC_FLIP_MIN_ALT>) _param_mc_flip_min_alt,
+		(ParamFloat<px4::params::MC_FLIP_RATE>) _param_mc_flip_rate,
+		(ParamInt<px4::params::MC_FLIP_PROFILE>) _param_mc_flip_profile,
 		(ParamInt<px4::params::COM_FLIGHT_UUID>)    _param_com_flight_uuid,
 		(ParamFloat<px4::params::COM_CPU_MAX>)      _param_com_cpu_max,
 		(ParamBool<px4::params::COM_ARM_ON_BOOT>)   _param_com_arm_on_boot,

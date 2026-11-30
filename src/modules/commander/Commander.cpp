@@ -239,6 +239,27 @@ int Commander::custom_command(int argc, char *argv[])
 		return 1;
 	}
 
+#ifdef CONFIG_ARCH_BOARD_PX4_SITL
+
+	if (!strcmp(argv[0], "flip")) {
+		if (argc != 2 || (strcmp(argv[1], "on") && strcmp(argv[1], "off"))) {
+			return print_usage("expected commander flip on|off");
+		}
+
+		Commander *commander = get_instance();
+		int32_t aux_input = 0;
+
+		if (param_get(commander->_param_mc_flip_aux.handle(), &aux_input) != 0 || aux_input != 7) {
+			PX4_WARN("Simulated Flip switch requires MC_FLIP_AUX=7");
+			return 1;
+		}
+
+		commander->_flip_command_high.store(!strcmp(argv[1], "on"));
+		return 0;
+	}
+
+#endif
+
 #ifndef CONSTRAINED_FLASH
 
 	if (!strcmp(argv[0], "calibrate")) {
@@ -1043,6 +1064,26 @@ Commander::handle_command(const vehicle_command_s &cmd)
 
 	/* request to set different system mode */
 	switch (cmd.command) {
+	case mc_flip_control_s::MAV_CMD_USER_1: {
+			// This command ID is shared by custom applications. Only handle our selector.
+			if (!(fabsf(cmd.param2 - mc_flip_control_s::COMMAND_SELECTOR) <= FLT_EPSILON)) {
+				return false;
+			}
+
+			const bool high = fabsf(cmd.param1 - 1.f) <= FLT_EPSILON;
+
+			if (_param_mc_flip_aux.get() != 7 || cmd.target_system != _vehicle_status.system_id
+			    || cmd.target_component != _vehicle_status.component_id || (!high && !(fabsf(cmd.param1) <= FLT_EPSILON))) {
+				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_DENIED;
+
+			} else {
+				_flip_command_high.store(high);
+				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_ACCEPTED;
+			}
+
+			break;
+		}
+
 	case vehicle_command_s::VEHICLE_CMD_DO_REPOSITION: {
 
 			// Just switch the flight mode here, the navigator takes care of
@@ -2316,7 +2357,8 @@ void Commander::run()
 		dataLinkCheck();
 
 		// Check for failure detector status
-		if (_failure_detector.update(_vehicle_status, _vehicle_control_mode)) {
+		if (_failure_detector.update(_vehicle_status, _vehicle_control_mode,
+					     isMcFlipTiltExpected(hrt_absolute_time()))) {
 			_status_changed = true;
 		}
 
@@ -2400,6 +2442,17 @@ void Commander::run()
 		_actuator_armed.lockdown = _multicopter_throw_launch.isThrowLaunchInProgress();
 		// _actuator_armed.kill // action_request_s::ACTION_KILL
 		_actuator_armed.termination = (_vehicle_status.nav_state == _vehicle_status.NAVIGATION_STATE_TERMINATION);
+
+		updateMcFlip(now);
+		const bool standby_hold = _flip_wait_mode == vehicle_status_s::NAVIGATION_STATE_POSCTL
+					  || _flip_wait_mode == vehicle_status_s::NAVIGATION_STATE_ALTCTL;
+
+		if (_mc_flip.standby_height_hold != standby_hold) {
+			_mc_flip.standby_height_hold = standby_hold;
+			_mc_flip.timestamp = now;
+			_flip_control_pub.publish(_mc_flip);
+		}
+
 		// _actuator_armed.in_esc_calibration_mode // VEHICLE_CMD_PREFLIGHT_CALIBRATION
 
 		// Send parachute command upon termination
@@ -3063,6 +3116,16 @@ void Commander::updateControlMode()
 	mode_util::getVehicleControlMode(_vehicle_status.nav_state,
 					 _vehicle_status.vehicle_type, _offboard_control_mode_sub.get(), _vehicle_control_mode, external_mode_setpoint_type);
 
+	_vehicle_control_mode.flag_control_mc_flip_enabled = false;
+
+	if (_mc_flip.started != 0) {
+		_vehicle_control_mode = {};
+		_vehicle_control_mode.flag_control_mc_flip_enabled = true;
+		_vehicle_control_mode.flag_control_attitude_enabled = true;
+		_vehicle_control_mode.flag_control_rates_enabled = true;
+		_vehicle_control_mode.flag_control_allocation_enabled = true;
+	}
+
 	_vehicle_control_mode.flag_armed = isArmed();
 	_vehicle_control_mode.flag_multicopter_position_control_enabled =
 		(_vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING)
@@ -3072,6 +3135,276 @@ void Commander::updateControlMode()
 		    || _vehicle_control_mode.flag_control_velocity_enabled);
 	_vehicle_control_mode.timestamp = hrt_absolute_time();
 	_vehicle_control_mode_pub.publish(_vehicle_control_mode);
+}
+
+void Commander::finishMcFlip(uint8_t reason, bool recovered)
+{
+	if (recovered && reason == mc_flip_status_s::REASON_NONE) {
+		PX4_INFO("Flip complete");
+
+	} else {
+		PX4_WARN("Flip stopped (%u, recovered: %u)", (unsigned)reason, (unsigned)recovered);
+	}
+
+	// A failed recovery must not leave Acro holding an inverted attitude at zero stick.
+	if (!recovered && reason != mc_flip_status_s::REASON_ESTIMATOR && reason != mc_flip_status_s::REASON_SAFETY
+	    && _failsafe.selectedAction() <= FailsafeBase::Action::Warn
+	    && _user_mode_intention.get() == vehicle_status_s::NAVIGATION_STATE_ACRO) {
+		_user_mode_intention.change(vehicle_status_s::NAVIGATION_STATE_STAB);
+	}
+
+	_mc_flip = {};
+	_status_changed = true;
+}
+
+bool Commander::isMcFlipTiltExpected(hrt_abstime now)
+{
+	mc_flip_status_s status{};
+	return _vehicle_control_mode.flag_control_mc_flip_enabled
+	       && _mc_flip.started != 0 && now < _mc_flip.deadline + 1500_ms
+	       && isArmed() && !_actuator_armed.kill && !_actuator_armed.lockdown && !_actuator_armed.termination
+	       && !_failsafe_flags.attitude_invalid && !_failsafe_flags.angular_velocity_invalid
+	       && _flip_status_sub.copy(&status) && status.started == _mc_flip.started
+	       && status.expected_tilt && now < status.timestamp + 100_ms;
+}
+
+void Commander::updateMcFlip(hrt_abstime now)
+{
+	const int aux_input = _param_mc_flip_aux.get();
+	const manual_control_setpoint_s &manual = _manual_control_setpoint;
+	const bool manual_valid = manual.valid && !_failsafe_flags.manual_control_signal_lost;
+	const bool source_changed = manual.data_source != _flip_input_source;
+	const bool switch_changed = source_changed || aux_input != _flip_aux_input;
+	_flip_input_source = manual.data_source;
+	_flip_aux_input = aux_input;
+
+	const float channels[] {manual.aux1, manual.aux2, manual.aux3, manual.aux4, manual.aux5, manual.aux6};
+	float aux = manual_valid && aux_input >= 1 && aux_input <= 6 ? channels[aux_input - 1] : NAN;
+
+	if (manual_valid && aux_input == 7) {
+		aux = _flip_command_high.load() ? 1.f : -1.f;
+	}
+
+	if (switch_changed || !PX4_ISFINITE(aux)) {
+		_flip_aux_low = false;
+
+	} else if (aux <= -.5f) {
+		_flip_aux_low = true;
+	}
+
+	bool high_edge = false;
+
+	if (_flip_aux_low && aux >= .5f) {
+		if (_flip_aux_high_since == 0) {
+			_flip_aux_high_since = now;
+		}
+
+		high_edge = now >= _flip_aux_high_since + 40_ms;
+		_flip_aux_low = !high_edge;
+
+	} else {
+		_flip_aux_high_since = 0;
+	}
+
+	const uint8_t no_wait = vehicle_status_s::NAVIGATION_STATE_MAX;
+
+	if (_flip_wait_mode != no_wait && (switch_changed || !(aux >= .25f)
+					   || _vehicle_status.nav_state != _flip_wait_mode)) {
+		_flip_wait_mode = no_wait;
+	}
+
+	if (_mc_flip.started == 0 && !high_edge && _flip_wait_mode == no_wait) {
+		return;
+	}
+
+	const bool safe_outputs = _actuator_armed.armed && !_actuator_armed.kill && !_actuator_armed.lockdown
+				  && !_actuator_armed.termination && !_failsafe_flags.fd_critical_failure
+				  && _vehicle_status.nav_state != vehicle_status_s::NAVIGATION_STATE_TERMINATION;
+
+	vehicle_attitude_s att{};
+	vehicle_angular_velocity_s angular_velocity{};
+	const bool sensor_updates_available = _flip_attitude_sub.copy(&att) && _flip_angular_velocity_sub.copy(&angular_velocity);
+	const matrix::Quatf attitude(att.q);
+	const matrix::Vector3f measured_rates(angular_velocity.xyz);
+	const bool estimator_ok = !_failsafe_flags.attitude_invalid && !_failsafe_flags.angular_velocity_invalid
+				  && sensor_updates_available && att.timestamp != 0 && now < att.timestamp + 100_ms
+				  && angular_velocity.timestamp != 0 && now < angular_velocity.timestamp + 100_ms
+				  && attitude.isAllFinite() && fabsf(attitude.norm() - 1.f) <= .02f && measured_rates.isAllFinite();
+	const bool sticks_large = fabsf(manual.roll) >= (4000.f / 4500.f) || fabsf(manual.pitch) >= (4000.f / 4500.f);
+	vehicle_local_position_s local_position{};
+	const bool local_position_fresh = _flip_local_position_sub.copy(&local_position)
+					  && local_position.timestamp != 0 && now < local_position.timestamp + 300_ms;
+	const bool horizontal_state_ok = local_position_fresh && local_position.xy_valid && local_position.v_xy_valid
+					 && !_failsafe_flags.local_position_invalid_relaxed && !_failsafe_flags.local_velocity_invalid;
+
+	if (_mc_flip.started != 0) {
+		mc_flip_status_s status{};
+		const bool acknowledged = _flip_status_sub.copy(&status) && status.started == _mc_flip.started;
+
+		if (!safe_outputs || _vehicle_land_detected.landed) {
+			finishMcFlip(mc_flip_status_s::REASON_SAFETY, false);
+
+		} else if (!estimator_ok) {
+			finishMcFlip(mc_flip_status_s::REASON_ESTIMATOR, false);
+
+		} else if (acknowledged && status.state == mc_flip_status_s::STATE_FINISHED) {
+			finishMcFlip(status.reason, true);
+
+		} else if (acknowledged && status.state == mc_flip_status_s::STATE_RECOVERY_FAILED) {
+			finishMcFlip(status.reason, false);
+
+		} else if (now > (acknowledged ? status.timestamp : _mc_flip.started) + 120_ms
+			   || now > _mc_flip.deadline + 1500_ms + (_mc_flip.terminal_return ? mc_flip_control_s::RETURN_TIMEOUT_US : 0)) {
+			finishMcFlip(mc_flip_status_s::REASON_CONTROLLER, false);
+
+		} else if (_mc_flip.abort_reason == mc_flip_status_s::REASON_NONE) {
+			if (!manual_valid || source_changed) {
+				_mc_flip.abort_reason = mc_flip_status_s::REASON_RC_LOSS;
+
+			} else if (_failsafe_flags.local_altitude_invalid) {
+				_mc_flip.abort_reason = mc_flip_status_s::REASON_ALTITUDE;
+
+			} else if (_vehicle_status.failsafe || _vehicle_status.nav_state != _mc_flip.entry_mode
+				   || _user_mode_intention.get() != _mc_flip.entry_mode
+				   || (_mc_flip.entry_mode == vehicle_status_s::NAVIGATION_STATE_POSCTL && !horizontal_state_ok)) {
+				_mc_flip.abort_reason = mc_flip_status_s::REASON_MODE_CHANGE;
+
+			} else if (sticks_large) {
+				_mc_flip.abort_reason = mc_flip_status_s::REASON_STICK;
+
+			} else if (switch_changed || !(aux >= .25f)) {
+				_mc_flip.abort_reason = mc_flip_status_s::REASON_SWITCH;
+			}
+
+			if (_mc_flip.abort_reason != mc_flip_status_s::REASON_NONE) {
+				_mc_flip.timestamp = hrt_absolute_time();
+				_flip_control_pub.publish(_mc_flip);
+			}
+		}
+
+		return;
+	}
+
+	const uint8_t mode = _vehicle_status.nav_state;
+	// A failed admission check at any point consumes this switch cycle.
+	_flip_wait_mode = no_wait;
+
+	if (!safe_outputs || _vehicle_land_detected.landed || _vehicle_land_detected.maybe_landed
+	    || _vehicle_status.takeoff_time == 0
+	    || now < _vehicle_status.takeoff_time + 1_s
+	    || now < _vehicle_status.armed_time + _param_com_spoolup_time.get() * 1_s
+	    || _vehicle_status.vehicle_type != vehicle_status_s::VEHICLE_TYPE_ROTARY_WING
+	    || _vehicle_status.is_vtol || _vehicle_status.failsafe
+	    || _vehicle_status.nav_state_user_intention != mode || _user_mode_intention.get() != mode) {
+		PX4_WARN("Flip rejected: flight state");
+		return;
+	}
+
+	const bool position_mode = mode == vehicle_status_s::NAVIGATION_STATE_POSCTL;
+	const bool height_controlled = position_mode || mode == vehicle_status_s::NAVIGATION_STATE_ALTCTL;
+
+	if (mode != vehicle_status_s::NAVIGATION_STATE_STAB && mode != vehicle_status_s::NAVIGATION_STATE_ACRO
+	    && !height_controlled) {
+		PX4_WARN("Flip rejected: flight mode");
+		return;
+	}
+
+	if (!estimator_ok || attitude.dcm_z()(2) < cosf(math::radians(30.f)) || measured_rates.norm() >= math::radians(120.f)
+	    || sticks_large || !PX4_ISFINITE(manual.pitch) || !PX4_ISFINITE(manual.roll)
+	    || !PX4_ISFINITE(manual.throttle) || (!height_controlled && manual.throttle < -.9f)) {
+		PX4_WARN("Flip rejected: attitude, angular rate or pilot input");
+		return;
+	}
+
+	if (position_mode && !horizontal_state_ok) {
+		PX4_WARN("Flip rejected: horizontal estimate");
+		return;
+	}
+
+	home_position_s home{};
+	float height = NAN;
+
+	if (local_position_fresh && local_position.z_valid && !_failsafe_flags.local_altitude_invalid) {
+		if (local_position.dist_bottom_valid) {
+			height = local_position.dist_bottom;
+
+		} else if (_flip_home_sub.copy(&home) && home.valid_lpos) {
+			height = home.z - local_position.z;
+		}
+	}
+
+	if (!(height >= math::constrain(_param_mc_flip_min_alt.get(), 2.5f, 100.f))) {
+		PX4_WARN("Flip rejected: height");
+		return;
+	}
+
+	const int32_t profile = _param_mc_flip_profile.get();
+
+	if (profile < 0 || profile > 1) {
+		PX4_WARN("Flip rejected: invalid profile");
+		return;
+	}
+
+	const bool endpoint = height_controlled && profile == 1;
+	const bool terminal_return = position_mode && endpoint;
+	const float configured_rate = _param_mc_flip_rate.get();
+
+	if (endpoint && (!local_position.v_z_valid || !PX4_ISFINITE(local_position.vz))) {
+		PX4_WARN("Flip rejected: upward entry requires vertical velocity");
+		return;
+	}
+
+	if (terminal_return && (!PX4_ISFINITE(configured_rate) || fabsf(configured_rate - 900.f) > 1.f)) {
+		PX4_WARN("Flip rejected: terminal return requires 900 deg/s");
+		return;
+	}
+
+	// Require neutral followed by a deliberate direction after AUX. Keeping the
+	// old mode in control while waiting also leaves its failsafe policy active.
+	constexpr float direction_threshold = 300.f / 4500.f;
+	const float roll = fabsf(manual.roll);
+	const float pitch = fabsf(manual.pitch);
+	const bool centered = math::max(roll, pitch) <= direction_threshold * .5f;
+
+	if (high_edge) {
+		_flip_sticks_centered = centered;
+		mavlink_log_info(&_mavlink_log_pub, "Flip ready: center sticks, then select direction");
+	}
+
+	if (centered) {
+		_flip_sticks_centered = true;
+	}
+
+	if (high_edge || !_flip_sticks_centered || math::max(roll, pitch) <= direction_threshold) {
+		_flip_wait_mode = mode;
+		return;
+	}
+
+	_mc_flip.timestamp = _mc_flip.started = hrt_absolute_time();
+	_mc_flip.standby_height_hold = false;
+	_mc_flip.entry_mode = mode;
+	_mc_flip.throttle_stick = manual.throttle;
+	_mc_flip.axis = pitch > direction_threshold ? 1 : 0;
+	_mc_flip.direction = _mc_flip.axis == 1 ? (manual.pitch > 0.f ? -1 : 1) : (manual.roll < 0.f ? -1 : 1);
+	const float rate = PX4_ISFINITE(configured_rate) ? math::constrain(configured_rate, 60.f, 1000.f) : 400.f;
+	_mc_flip.rate_rad_s = math::radians(rate);
+	_mc_flip.deadline = _mc_flip.started + static_cast<hrt_abstime>(720.f / rate * 1e6f);
+
+	_mc_flip.endpoint = endpoint;
+	_mc_flip.terminal_return = terminal_return;
+
+	if (endpoint) {
+		_mc_flip.deadline += mc_flip_control_s::POP_UP_TIMEOUT_US + 200_ms;
+		_mc_flip.entry_position[0] = position_mode ? local_position.x : NAN;
+		_mc_flip.entry_position[1] = position_mode ? local_position.y : NAN;
+		_mc_flip.entry_position[2] = local_position.z;
+		_mc_flip.xy_reset_counter = local_position.xy_reset_counter;
+		_mc_flip.z_reset_counter = local_position.z_reset_counter;
+	}
+
+	_flip_control_pub.publish(_mc_flip);
+	_status_changed = true;
+	PX4_INFO("Flip started");
 }
 
 void Commander::printRejectMode(uint8_t nav_state)
@@ -3412,7 +3745,7 @@ void Commander::battery_status_check()
 
 void Commander::manualControlCheck()
 {
-	manual_control_setpoint_s manual_control_setpoint;
+	manual_control_setpoint_s &manual_control_setpoint = _manual_control_setpoint;
 	const bool manual_control_updated = _manual_control_setpoint_sub.update(&manual_control_setpoint);
 
 	if (manual_control_updated && manual_control_setpoint.valid) {
@@ -3527,6 +3860,10 @@ The commander module contains the state machine for mode switching and failsafe 
 
 	PRINT_MODULE_USAGE_NAME("commander", "system");
 	PRINT_MODULE_USAGE_COMMAND("start");
+#ifdef CONFIG_ARCH_BOARD_PX4_SITL
+	PRINT_MODULE_USAGE_COMMAND_DESCR("flip", "Set the simulated Flip AUX switch (MC_FLIP_AUX=7)");
+	PRINT_MODULE_USAGE_ARG("on|off", "Switch position", false);
+#endif
 	PRINT_MODULE_USAGE_PARAM_FLAG('h', "Enable HIL mode", true);
 #ifndef CONSTRAINED_FLASH
 	PRINT_MODULE_USAGE_COMMAND_DESCR("calibrate", "Run sensor calibration");

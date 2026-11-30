@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "fileType": "MavlinkActions",
+  "actions": [
+    {"label": "Flip", "description": "Enter Flip standby and move roll or pitch to select direction", "mavCmd": 31010, "compId": 1, "param1": 1, "param2": 1701},
+    {"label": "Flip Cancel", "description": "Release the Flip switch, cancel standby or request recovery", "mavCmd": 31010, "compId": 1, "param1": 0, "param2": 1701}
+  ]
+}

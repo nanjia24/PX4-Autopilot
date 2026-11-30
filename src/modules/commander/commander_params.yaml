@@ -808,3 +808,83 @@ parameters:
       max: 0.5
       decimal: 2
       increment: 0.01
+- group: Multicopter Flip
+  definitions:
+    MC_FLIP_AUX:
+      description:
+        short: Multicopter Flip AUX input
+        long: |-
+          Use an AUX channel from the selected manual input (RC or MAVLink).
+          Select 7 for QGC Flip button actions or the SITL console switch.
+          Center roll and pitch,
+          then move a direction stick while the switch remains high.
+      type: enum
+      values:
+        0: Disabled
+        1: AUX1
+        2: AUX2
+        3: AUX3
+        4: AUX4
+        5: AUX5
+        6: AUX6
+        7: QGC action or SITL console switch
+      default: 0
+    MC_FLIP_MIN_ALT:
+      description:
+        short: Minimum height for starting multicopter Flip
+        long: Height uses the range estimator when valid and otherwise the local home altitude.
+      type: float
+      unit: m
+      min: 2.5
+      max: 100.0
+      decimal: 1
+      default: 15.0
+    MC_FLIP_RATE:
+      description:
+        short: Multicopter Flip body rate
+        long: The maneuver timeout is twice the time for a revolution at this rate.
+      type: float
+      unit: deg/s
+      min: 60.0
+      max: 1000.0
+      decimal: 0
+      default: 400.0
+    MC_FLIP_PROFILE:
+      description:
+        short: Multicopter flip profile
+      type: enum
+      values:
+        0: Standard
+        1: Guided upward entry in Position or Altitude
+      default: 0
+    MC_FLIP_H_CAP:
+      description:
+        short: Position flip peak height budget relative to direction acceptance
+        long: |-
+          Height budget for Position terminal return at 900 deg/s.
+          First-half ascent prediction replaces per-axis powered-rise calibration.
+          Zero selects the 0.60 m profile limit.
+      type: float
+      unit: m
+      min: 0.0
+      max: 0.60
+      decimal: 2
+      default: 0.0
+    MC_FLIP_R_VZ:
+      description:
+        short: Endpoint flip roll launch speed
+        long: Final upward speed for the guided entry. Zero means uncalibrated.
+      type: float
+      unit: m/s
+      min: 0.0
+      decimal: 2
+      default: 0.0
+    MC_FLIP_P_VZ:
+      description:
+        short: Endpoint flip pitch launch speed
+        long: Final upward speed for the guided entry. Zero means uncalibrated.
+      type: float
+      unit: m/s
+      min: 0.0
+      decimal: 2
+      default: 0.0

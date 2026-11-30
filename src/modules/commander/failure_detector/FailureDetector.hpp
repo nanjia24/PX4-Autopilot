@@ -84,13 +84,14 @@ public:
 	FailureDetector(ModuleParams *parent);
 	~FailureDetector() = default;
 
-	bool update(const vehicle_status_s &vehicle_status, const vehicle_control_mode_s &vehicle_control_mode);
+	bool update(const vehicle_status_s &vehicle_status, const vehicle_control_mode_s &vehicle_control_mode,
+		    bool mc_flip_tilt_expected = false);
 	const failure_detector_status_u &getStatus() const { return _failure_detector_status; }
 
 	void publishStatus(bool esc_arm_status, uint16_t motor_failure_mask);
 
 private:
-	void updateAttitudeStatus(const vehicle_status_s &vehicle_status);
+	void updateAttitudeStatus(const vehicle_status_s &vehicle_status, bool mc_flip_tilt_expected);
 	void updateAltitudeStatus(const vehicle_status_s &vehicle_status,
 				  const vehicle_control_mode_s &vehicle_control_mode);
 	void updateExternalAtsStatus();

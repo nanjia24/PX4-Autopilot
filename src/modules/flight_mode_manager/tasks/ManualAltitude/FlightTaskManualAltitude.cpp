@@ -46,6 +46,8 @@ bool FlightTaskManualAltitude::updateInitialize()
 {
 	bool ret = FlightTask::updateInitialize();
 
+	mc_flip_control_s flip{};
+	_sticks.setThrottleCentered(_flip_control_sub.copy(&flip) && flip.standby_height_hold);
 	_sticks.checkAndUpdateStickInputs();
 
 	if (_sticks_data_required) {
