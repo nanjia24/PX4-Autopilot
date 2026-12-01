@@ -246,7 +246,7 @@ int Commander::custom_command(int argc, char *argv[])
 			return print_usage("expected commander flip on|off");
 		}
 
-		Commander *commander = get_instance();
+		Commander *commander = get_instance<Commander>(desc);
 		int32_t aux_input = 0;
 
 		if (param_get(commander->_param_mc_flip_aux.handle(), &aux_input) != 0 || aux_input != 7) {
@@ -1062,28 +1062,25 @@ Commander::handle_command(const vehicle_command_s &cmd)
 	/* result of the command */
 	unsigned cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_UNSUPPORTED;
 
-	/* request to set different system mode */
-	switch (cmd.command) {
-	case mc_flip_control_s::MAV_CMD_USER_1: {
-			// This command ID is shared by custom applications. Only handle our selector.
-			if (!(fabsf(cmd.param2 - mc_flip_control_s::COMMAND_SELECTOR) <= FLT_EPSILON)) {
-				return false;
-			}
+	if (cmd.command == mc_flip_control_s::MAV_CMD_USER_1
+	    && fabsf(cmd.param2 - mc_flip_control_s::COMMAND_SELECTOR) <= FLT_EPSILON) {
+		const bool high = fabsf(cmd.param1 - 1.f) <= FLT_EPSILON;
 
-			const bool high = fabsf(cmd.param1 - 1.f) <= FLT_EPSILON;
+		if (_param_mc_flip_aux.get() != 7 || cmd.target_system != _vehicle_status.system_id
+		    || cmd.target_component != _vehicle_status.component_id || (!high && !(fabsf(cmd.param1) <= FLT_EPSILON))) {
+			cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_DENIED;
 
-			if (_param_mc_flip_aux.get() != 7 || cmd.target_system != _vehicle_status.system_id
-			    || cmd.target_component != _vehicle_status.component_id || (!high && !(fabsf(cmd.param1) <= FLT_EPSILON))) {
-				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_DENIED;
-
-			} else {
-				_flip_command_high.store(high);
-				cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_ACCEPTED;
-			}
-
-			break;
+		} else {
+			_flip_command_high.store(high);
+			cmd_result = vehicle_command_ack_s::VEHICLE_CMD_RESULT_ACCEPTED;
 		}
 
+		answer_command(cmd, cmd_result);
+		return true;
+	}
+
+	/* request to set different system mode */
+	switch (cmd.command) {
 	case vehicle_command_s::VEHICLE_CMD_DO_REPOSITION: {
 
 			// Just switch the flight mode here, the navigator takes care of
@@ -3320,6 +3317,20 @@ void Commander::updateMcFlip(hrt_abstime now)
 		PX4_WARN("Flip rejected: horizontal estimate");
 		return;
 	}
+
+#ifdef CONFIG_MC_POS_CONTROL_MORPH
+
+	if (morphEnabled()) {
+		morph_arm_feedback_s feedback{};
+		_arm_feedback_sub.copy(&feedback);
+
+		if (_morph_operation.action != morph_operation_s::MANUAL || !morph::at(feedback, now, 0.f)) {
+			PX4_WARN("Flip rejected: morph arms not extended");
+			return;
+		}
+	}
+
+#endif
 
 	home_position_s home{};
 	float height = NAN;

@@ -208,7 +208,6 @@ private:
 		(ParamFloat<px4::params::MPC_ACC_UP_MAX>)  _param_mpc_acc_up_max,
 		(ParamFloat<px4::params::MPC_THR_MAX>) _param_mpc_thr_max,
 		(ParamFloat<px4::params::MPC_THR_HOVER>) _param_mpc_thr_hover,
-		(ParamInt<px4::params::MPC_USE_HTE>) _param_mpc_use_hte,
 		(ParamInt<px4::params::MPC_THR_CURVE>) _param_mpc_thr_curve,
 		(ParamFloat<px4::params::MC_FLIP_H_CAP>) _param_flip_height_budget,
 		(ParamFloat<px4::params::MC_FLIP_R_VZ>) _param_flip_roll_vz,

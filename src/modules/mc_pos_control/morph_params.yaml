@@ -1,0 +1,94 @@
+module_name: mc_pos_control
+parameters:
+- group: Morph Control
+  definitions:
+    MORPH_MODE:
+      description:
+        short: Arm control mode.
+        long: |-
+          Mode 2 uses Takeoff/Land mode selections and NAV_TAKEOFF/NAV_LAND commands
+          for automatic morph sequences, including authorized mode-executor requests.
+          Dedicated morph commands remain available. Other flight modes use manual arm
+          control; grounded non-morph takeoff still requires verified open arms.
+          Ground modes without a position controller takeoff gate (including Offboard)
+          require verified open arms. Normal Takeoff-to-Hold may finish opening.
+      type: enum
+      values:
+        0: Disabled
+        1: Disarmed ground fixture
+        2: Manual arms with automatic Takeoff/Land morphing
+      default: 0
+      min: 0
+      max: 2
+    MORPH_BENCH:
+      description:
+        short: Ground fixture target angle in radians.
+      type: float
+      default: 1.05
+      min: 0.0
+      max: 1.05
+    MORPH_LIFT:
+      description:
+        short: Largest calibrated takeoff angle in radians (-1 uncalibrated).
+        long: Set to 1.05 for folded liftoff with opening after confirmed climb.
+      type: float
+      default: -1.0
+      min: -1.0
+      max: 1.05
+    MORPH_PRE:
+      description:
+        short: Prelanding angle in radians (-1 keeps arms open).
+        long: Zero holds the entry pose until the downward range triggers folding.
+      type: float
+      default: -1.0
+      min: -1.0
+      max: 1.05
+    MORPH_HF:
+      description:
+        short: Fixed-rate fold trigger in metres (-1 disables the fixed trigger).
+      type: float
+      default: -1.0
+      min: -1.0
+      max: 2.0
+    MORPH_RATE:
+      description:
+        short: Reference slew rate in radians per second.
+      type: float
+      default: 0.35
+      min: 0.01
+      max: 0.8
+    MORPH_FRATE:
+      description:
+        short: Maximum final fold reference slew rate in radians per second.
+      type: float
+      default: 0.25
+      min: 0.01
+      max: 0.8
+    MORPH_THR:
+      description:
+        short: Final fold maximum normalized thrust.
+      type: float
+      default: 1.0
+      min: 0.1
+      max: 1.0
+    MORPH_END_RNG:
+      description:
+        short: Downward sensor range at planned fold completion.
+        long: |-
+          A positive value schedules the fold from measured descent speed, remaining
+          joint travel and range to this endpoint. This supersedes MORPH_HF.
+          Use the folded sensor clearance plus the desired wheel clearance.
+          A negative value retains the fixed-rate sequence.
+      type: float
+      unit: m
+      default: -1.0
+      min: -1.0
+      max: 1.0
+    MORPH_AUX:
+      description:
+        short: Manual arm knob (0 disabled, 1 to 6 selects AUX1 to AUX6).
+        long: Match the measured angle to take control after an automatic action.
+      type: int32
+      default: 0
+      min: 0
+      max: 6

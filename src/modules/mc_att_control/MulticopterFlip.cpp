@@ -65,17 +65,13 @@ MulticopterAttitudeControl::run_mc_flip(const vehicle_attitude_s &attitude)
 		if (aim_endpoint) {
 			_flip_launch_speed = axis == 0 ? _param_flip_roll_vz.get() : _param_flip_pitch_vz.get();
 			_flip_hover_thrust = _param_mpc_thr_hover.get();
-			_flip_hover_valid = !_param_mpc_use_hte.get();
+			hover_thrust_estimate_s estimate{};
+			_flip_hover_valid = _hover_thrust_estimate_sub.copy(&estimate) && estimate.valid && estimate.timestamp
+					    && now < estimate.timestamp + 100_ms && PX4_ISFINITE(estimate.hover_thrust)
+					    && estimate.hover_thrust >= .05f && estimate.hover_thrust <= .9f;
 
-			if (_param_mpc_use_hte.get()) {
-				hover_thrust_estimate_s estimate{};
-				_flip_hover_valid = _hover_thrust_estimate_sub.copy(&estimate) && estimate.valid && estimate.timestamp
-						    && now < estimate.timestamp + 100_ms && PX4_ISFINITE(estimate.hover_thrust)
-						    && estimate.hover_thrust >= .05f && estimate.hover_thrust <= .9f;
-
-				if (_flip_hover_valid) {
-					_flip_hover_thrust = estimate.hover_thrust;
-				}
+			if (_flip_hover_valid) {
+				_flip_hover_thrust = estimate.hover_thrust;
 			}
 
 			_flip_hover_valid &= PX4_ISFINITE(_flip_hover_thrust) && _flip_hover_thrust >= .05f

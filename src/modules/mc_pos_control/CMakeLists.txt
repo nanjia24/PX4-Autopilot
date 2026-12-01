@@ -43,6 +43,7 @@ px4_add_module(
 		MulticopterPositionControl.cpp
 		MulticopterPositionControl.hpp
 	MODULE_CONFIG
+		morph_params.yaml
 		multicopter_altitude_mode_params.yaml
 		multicopter_autonomous_params.yaml
 		multicopter_nudging_params.yaml
