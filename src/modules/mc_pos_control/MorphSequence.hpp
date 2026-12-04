@@ -83,19 +83,29 @@ public:
 		// The land detector can clear during spool-up while the wheels still carry the load.
 		// Keep part of the opening stroke until local velocity confirms sustained climb.
 		const bool opening = in.taking_off && _phase == Output::PHASE_OPENING;
+		const bool range_fresh = in.range_sample && in.range_sample <= in.now
+					 && in.now - in.range_sample < 100000 && in.attitude_ok
+					 && std::isfinite(in.range) && in.range > 0.f;
 
 		if (!opening) {
 			_opening_z = NAN;
+			_opening_range = NAN;
 		}
 
 		if (in.taking_off && in.armed && in.local_valid && std::isfinite(in.z)
 		    && (!std::isfinite(_opening_z) || _z_reset_counter != in.z_reset_counter)) {
 			_opening_z = in.z;
+			_opening_range = range_fresh ? in.range : NAN;
 			_z_reset_counter = in.z_reset_counter;
 		}
 
+		// A transient vertical-estimator climb on the ground must not unfold the arms.
+		// If takeoff began with a usable downward range, require independent clearance
+		// confirmation too. An unavailable initial range retains the local-state gate.
+		const bool clearance_confirmed = !std::isfinite(_opening_range)
+						 || (range_fresh && in.range - _opening_range > 0.12f);
 		const bool climbing = opening && !in.landed && in.local_valid && in.vz < -0.15f
-				      && _opening_z - in.z > 0.12f;
+				      && _opening_z - in.z > 0.12f && clearance_confirmed;
 
 		if (!climbing) {
 			_climb_since = 0;
@@ -355,6 +365,7 @@ private:
 	uint64_t _near_since{0};
 	uint64_t _climb_since{0};
 	float _opening_z{NAN};
+	float _opening_range{NAN};
 	uint8_t _z_reset_counter{0};
 	float _reference[2] {};
 	float _landing_pose[2] {};

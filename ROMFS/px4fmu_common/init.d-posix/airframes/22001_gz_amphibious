@@ -45,7 +45,9 @@ param set-default MORPH_RATE 0.50
 param set-default MORPH_HF -1
 param set-default MORPH_FRATE 0.74
 param set-default MORPH_THR 1.0
-param set-default MPC_TKO_RAMP_T 0.35
+# Allow Auto trajectory smoothing to command climb before the takeoff ramp resets
+# while still landed, including the nonlinear-thrust Flip profile.
+param set-default MPC_TKO_RAMP_T 1.0
 param set-default MPC_TILTMAX_AIR 35
 param set-default MPC_TILTMAX_LND 9
 param set-default MPC_LAND_SPEED 0.22
