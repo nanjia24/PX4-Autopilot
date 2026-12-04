@@ -838,7 +838,7 @@ parameters:
       min: 2.5
       max: 100.0
       decimal: 1
-      default: 15.0
+      default: 3.0
     MC_FLIP_RATE:
       description:
         short: Multicopter Flip body rate
@@ -848,7 +848,7 @@ parameters:
       min: 60.0
       max: 1000.0
       decimal: 0
-      default: 400.0
+      default: 900.0
     MC_FLIP_PROFILE:
       description:
         short: Multicopter flip profile
@@ -856,7 +856,7 @@ parameters:
       values:
         0: Standard
         1: Guided upward entry in Position or Altitude
-      default: 0
+      default: 1
     MC_FLIP_H_CAP:
       description:
         short: Position flip peak height budget relative to direction acceptance
@@ -869,7 +869,7 @@ parameters:
       min: 0.0
       max: 0.60
       decimal: 2
-      default: 0.0
+      default: 0.60
     MC_FLIP_R_VZ:
       description:
         short: Endpoint flip roll launch speed
@@ -878,7 +878,7 @@ parameters:
       unit: m/s
       min: 0.0
       decimal: 2
-      default: 0.0
+      default: 0.85
     MC_FLIP_P_VZ:
       description:
         short: Endpoint flip pitch launch speed
@@ -887,4 +887,4 @@ parameters:
       unit: m/s
       min: 0.0
       decimal: 2
-      default: 0.0
+      default: 0.85
